@@ -60,5 +60,9 @@ async function deleteByToken(token: string): Promise<void> {
   await database.query(`DELETE FROM sessions WHERE token = $1`, [token]);
 }
 
-const Session = { create, findByToken, renewByToken, deleteByToken };
+async function deleteAllByUserId(userId: string): Promise<void> {
+  await database.query(`DELETE FROM sessions WHERE user_id = $1`, [userId]);
+}
+
+const Session = { create, findByToken, renewByToken, deleteByToken, deleteAllByUserId };
 export default Session;

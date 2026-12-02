@@ -3,7 +3,7 @@ import { createRouter } from "next-connect";
 import { z } from "zod";
 import controller from "@/infra/controller";
 import { ValidationError } from "@/infra/errors";
-import { checkRateLimit, resetRateLimit } from "@/infra/rate-limit";
+import { checkRateLimit, getClientIp, resetRateLimit } from "@/infra/rate-limit";
 import User from "@/models/user";
 import Session from "@/models/session";
 
@@ -29,19 +29,20 @@ async function postHandler(req: NextApiRequest, res: NextApiResponse) {
   }
 
   const { email, password } = parsed.data;
+  const normalizedEmail = email.trim().toLowerCase();
 
   // 2. Rate-limit por IP e por email
   //    Bloqueamos separadamente por IP e por email para cobrir os dois vetores:
   //    - Por IP: atacante testa muitos emails com o mesmo IP
   //    - Por email: atacante usa muitos IPs para atacar uma conta específica
-  const ip = req.headers["x-forwarded-for"] ?? req.socket?.remoteAddress ?? "unknown";
-  const rateLimitKey = `login:${String(ip)}:${email}`;
+  const ip = getClientIp(req);
+  const rateLimitKey = `login:${ip}:${normalizedEmail}`;
 
   await checkRateLimit({ key: rateLimitKey, maxAttempts: 5 });
 
   // 3. Autenticação (verifica email + senha)
   //    User.authenticate() lança NotFoundError (401) se as credenciais forem inválidas
-  const user = await User.authenticate(email, password);
+  const user = await User.authenticate(normalizedEmail, password);
 
   // 4. Login bem-sucedido: reseta o contador de tentativas
   await resetRateLimit(rateLimitKey);

@@ -44,6 +44,14 @@ const CreateUserSchema = z.object({
 
 type CreateUserInput = z.infer<typeof CreateUserSchema>;
 
+async function hashPassword(password: string): Promise<string> {
+  // Nunca armazenamos a senha em texto puro.
+  // bcrypt.hash(password, 10): o "10" é o "cost factor" — quantas vezes
+  // o algoritmo de hashing é executado (2^10 = 1024 iterações).
+  // Mais alto = mais seguro, mas mais lento. 10 ≈ 100ms, padrão da indústria.
+  return bcrypt.hash(password, 10);
+}
+
 async function create(input: CreateUserInput): Promise<User> {
   const parsed = CreateUserSchema.safeParse(input);
   if (!parsed.success) {
@@ -53,30 +61,27 @@ async function create(input: CreateUserInput): Promise<User> {
   }
 
   const { email, password, display_name, features } = parsed.data;
-
-  // Nunca armazenamos a senha em texto puro.
-  // bcrypt.hash(password, 10): o "10" é o "cost factor" — quantas vezes
-  // o algoritmo de hashing é executado (2^10 = 1024 iterações).
-  // Mais alto = mais seguro, mas mais lento. 10 ≈ 100ms, padrão da indústria.
-  const hashedPassword = await bcrypt.hash(password, 10);
+  const normalizedEmail = email.trim().toLowerCase();
+  const hashedPassword = await hashPassword(password);
 
   const result = await database.query<User>(
     `INSERT INTO users (email, password, display_name, features)
      VALUES ($1, $2, $3, $4)
      RETURNING id, email, display_name, avatar_url, features, preferences, created_at, updated_at`,
-    [email, hashedPassword, display_name, features],
+    [normalizedEmail, hashedPassword, display_name, features],
   );
 
   return result.rows[0];
 }
 
 async function findByEmail(email: string): Promise<UserWithPassword | null> {
+  const normalizedEmail = email.trim();
   const result = await database.query<UserWithPassword>(
     `SELECT id, email, password, display_name, avatar_url, features, preferences, created_at, updated_at
      FROM users
-     WHERE email = $1
+     WHERE LOWER(email) = LOWER($1)
      LIMIT 1`,
-    [email],
+    [normalizedEmail],
   );
   return result.rows[0] ?? null;
 }
@@ -93,7 +98,7 @@ async function findById(id: string): Promise<User | null> {
 }
 
 async function updatePassword(id: string, newPassword: string): Promise<void> {
-  const hashed = await bcrypt.hash(newPassword, 10);
+  const hashed = await hashPassword(newPassword);
   await database.query(`UPDATE users SET password = $1, updated_at = now() WHERE id = $2`, [
     hashed,
     id,
@@ -136,5 +141,13 @@ async function deleteUser(id: string): Promise<boolean> {
   return (result.rowCount ?? 0) > 0;
 }
 
-const User = { create, findByEmail, findById, updatePassword, authenticate, deleteUser };
+const User = {
+  create,
+  findByEmail,
+  findById,
+  hashPassword,
+  updatePassword,
+  authenticate,
+  deleteUser,
+};
 export default User;

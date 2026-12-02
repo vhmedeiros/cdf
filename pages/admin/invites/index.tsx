@@ -14,6 +14,8 @@ import {
   CheckCircle2,
   XCircle,
   X,
+  KeyRound,
+  Loader2,
 } from "lucide-react";
 import UserMenu from "@/components/ui/UserMenu";
 
@@ -61,6 +63,41 @@ export default function AdminInvitesPage() {
   >("/api/v1/admin/enrollments");
   const { data: allCourses } = useSWR<CourseItem[]>("/api/v1/admin/courses");
   const [togglingKey, setTogglingKey] = useState<string | null>(null);
+  const [generatingResetForId, setGeneratingResetForId] = useState<string | null>(null);
+  const [generatedPasswordReset, setGeneratedPasswordReset] = useState<{
+    email: string;
+    displayName: string;
+    url: string;
+  } | null>(null);
+  const [copiedReset, setCopiedReset] = useState(false);
+
+  async function copyTextSafely(text: string): Promise<boolean> {
+    if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
+      try {
+        await navigator.clipboard.writeText(text);
+        return true;
+      } catch {
+        // Fallback abaixo para contextos sem permissão de clipboard
+      }
+    }
+
+    if (typeof document !== "undefined") {
+      const textarea = document.createElement("textarea");
+      textarea.value = text;
+      textarea.setAttribute("readonly", "");
+      textarea.style.position = "fixed";
+      textarea.style.opacity = "0";
+      document.body.appendChild(textarea);
+      textarea.select();
+      try {
+        return document.execCommand("copy");
+      } finally {
+        document.body.removeChild(textarea);
+      }
+    }
+
+    return false;
+  }
 
   async function handleToggleStudentCourse(
     userId: string,
@@ -173,6 +210,49 @@ export default function AdminInvitesPage() {
       mutateInvites();
     } catch (err: any) {
       alert(err.message || "Erro ao revogar convite.");
+    }
+  }
+
+  async function handleGeneratePasswordReset(student: RegisteredStudent) {
+    const label = student.display_name || student.email;
+    const confirmed = window.confirm(
+      `Gerar um link de redefinição de senha para "${label}"?\n\nO link é de uso único, expira em 2 horas e invalida links anteriores pendentes.`,
+    );
+    if (!confirmed) return;
+
+    setGeneratingResetForId(student.id);
+    setCopiedReset(false);
+
+    try {
+      const res = await fetch(`/api/v1/admin/users/${student.id}/password-reset`, {
+        method: "POST",
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(data.message || "Erro ao gerar link de redefinição.");
+      }
+
+      const origin = typeof window !== "undefined" ? window.location.origin : "";
+      const resetUrl = `${origin}/redefinir-senha?token=${data.token}`;
+
+      setGeneratedPasswordReset({
+        email: student.email,
+        displayName: label,
+        url: resetUrl,
+      });
+    } catch (err: any) {
+      alert(err.message || "Falha ao gerar link de redefinição de senha.");
+    } finally {
+      setGeneratingResetForId(null);
+    }
+  }
+
+  async function handleCopyResetLink() {
+    if (!generatedPasswordReset) return;
+    const ok = await copyTextSafely(generatedPasswordReset.url);
+    if (ok) {
+      setCopiedReset(true);
+      setTimeout(() => setCopiedReset(false), 3000);
     }
   }
 
@@ -489,6 +569,66 @@ export default function AdminInvitesPage() {
               </Link>
             </div>
 
+            {/* Sucesso: Link de Redefinição de Senha Gerado */}
+            {generatedPasswordReset && (
+              <div className="p-4 rounded-xl bg-[#d4af37]/10 border border-[#d4af37]/30 space-y-3">
+                <div className="flex items-start justify-between gap-2">
+                  <div className="min-w-0">
+                    <span className="text-xs font-semibold text-[#f5d76e] block truncate">
+                      Link de redefinição gerado para {generatedPasswordReset.displayName}
+                    </span>
+                    <span className="text-[11px] text-[#9a978f] font-mono block truncate">
+                      {generatedPasswordReset.email} &bull; Válido por 2 horas
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setGeneratedPasswordReset(null)}
+                    aria-label="Fechar aviso de link de senha"
+                    className="p-1 rounded-lg text-[#9a978f] hover:text-[#ece9e2] hover:bg-[#1b1b1e] transition shrink-0"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                </div>
+
+                <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
+                  <input
+                    type="text"
+                    readOnly
+                    value={generatedPasswordReset.url}
+                    aria-label="Link de redefinição de senha"
+                    className="flex-1 min-w-0 px-3 py-2 text-base sm:text-xs font-mono bg-[#0b0b0c] border border-[#2a2a2e] rounded-lg text-[#ece9e2] select-all outline-none"
+                  />
+                  <button
+                    type="button"
+                    onClick={handleCopyResetLink}
+                    className={`min-h-[44px] sm:min-h-0 px-3 py-2 rounded-lg text-xs font-semibold flex items-center justify-center gap-1.5 transition shrink-0 ${
+                      copiedReset
+                        ? "bg-[#6fbf73] text-black"
+                        : "bg-[#1b1b1e] border border-[#2a2a2e] text-[#ece9e2] hover:border-[#d4af37]"
+                    }`}
+                  >
+                    {copiedReset ? (
+                      <>
+                        <Check className="w-3.5 h-3.5" />
+                        <span>Copiado!</span>
+                      </>
+                    ) : (
+                      <>
+                        <Copy className="w-3.5 h-3.5" />
+                        <span>Copiar Link</span>
+                      </>
+                    )}
+                  </button>
+                </div>
+
+                <p className="text-[11px] text-[#9a978f]">
+                  Envie este link para o usuário (WhatsApp, e-mail, etc.). Ao definir a nova senha,
+                  eventuais sessões antigas serão encerradas automaticamente.
+                </p>
+              </div>
+            )}
+
             {!registeredStudents ? (
               <div className="py-8 text-center text-xs text-[#9a978f]">
                 Carregando lista de alunos...
@@ -579,15 +719,33 @@ export default function AdminInvitesPage() {
                           )}
                         </div>
 
-                        {!isCurrentAdmin && (
+                        <div className="flex items-center gap-2 shrink-0">
                           <button
-                            onClick={() => handleDeleteStudent(student)}
-                            className="p-1.5 rounded-lg bg-[#e5484d]/10 border border-[#e5484d]/30 text-[#e5484d] hover:bg-[#e5484d] hover:text-white transition text-xs font-semibold ml-2"
-                            title="Excluir aluno da plataforma"
+                            type="button"
+                            disabled={generatingResetForId === student.id}
+                            onClick={() => handleGeneratePasswordReset(student)}
+                            className="min-h-[40px] sm:min-h-0 px-2.5 py-1.5 rounded-lg bg-[#d4af37]/10 border border-[#d4af37]/30 text-[#d4af37] hover:bg-[#d4af37] hover:text-black transition text-xs font-semibold flex items-center gap-1.5 disabled:opacity-50"
+                            title="Gerar link de redefinição de senha"
                           >
-                            <Trash2 className="w-3.5 h-3.5" />
+                            {generatingResetForId === student.id ? (
+                              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                            ) : (
+                              <KeyRound className="w-3.5 h-3.5" />
+                            )}
+                            <span>Resetar senha</span>
                           </button>
-                        )}
+
+                          {!isCurrentAdmin && (
+                            <button
+                              type="button"
+                              onClick={() => handleDeleteStudent(student)}
+                              className="min-h-[40px] min-w-[40px] sm:min-h-0 sm:min-w-0 p-1.5 rounded-lg bg-[#e5484d]/10 border border-[#e5484d]/30 text-[#e5484d] hover:bg-[#e5484d] hover:text-white transition text-xs font-semibold flex items-center justify-center"
+                              title="Excluir aluno da plataforma"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          )}
+                        </div>
                       </div>
                     </div>
                   );

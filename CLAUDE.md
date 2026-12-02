@@ -732,7 +732,10 @@ min_tier: # pior modelo aceitável por tarefa; abaixo disso, o job ESPERA em vez
   - Drive: arquivos soltos na raiz da pasta do curso viram o módulo "Aulas" (curso sem subpastas) ou "Materiais do curso" (curso misto). Ignora `desktop.ini`, `Thumbs.db` e `.DS_Store`.
   - Sync idempotente: re-sincronizar não duplica mais módulos e aulas; o que sumiu do Drive recebe soft delete; uma leitura vazia aborta o sync.
   - `.gitattributes` força LF (havia diffs só de CRLF vindos do Windows).
-- **Próximo passo:** o dono valida a branch `fix/mobile-collapse-flat-courses` (integração e e2e precisam do Docker no WSL) e faz o merge e o deploy. Depois do deploy, re-sincronizar os cursos uma vez para desativar módulos e aulas duplicados por syncs antigos.
+- **Branch `feat/password-reset` (2026-12-02, a partir da `main` em `518310d`):**
+  - Sistema completo de recuperação de senha em 2 modos (Self-Service por e-mail em `/esqueci-senha` + link copiável pelo Admin em `/admin/invites`) convergindo para `/redefinir-senha?token=...`.
+  - Proteções: busca case-insensitive de e-mail, invalidação de tokens anteriores pendentes, consumo atômico em transação, revogação de todas as sessões ativas, limpeza de rate-limit de login após reset, rate-limit no Redis e Nginx (`infra/nginx/prod.conf`), e documentação em `docs/recuperacao-de-senha.md`.
+- **Próximo passo:** o dono valida a branch `feat/password-reset` e faz o merge na `main` quando quiser publicar em produção. Depois do deploy, configurar as variáveis `EMAIL_SMTP_*` no `.env.production` se desejar o disparo automático por e-mail (o modo via painel admin já funciona sem SMTP).
 - **Problemas conhecidos:** —
 - **Decisões pendentes com o dono:** nome definitivo da plataforma; domínio; provedor de e-mail (SMTP); lista inicial de disciplinas/assuntos (taxonomia) e bancas prioritárias; se a plataforma será só para uso próprio/grupo fechado ou comercial (afeta plano da IA e questões de direito autoral).
 

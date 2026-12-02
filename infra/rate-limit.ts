@@ -1,5 +1,17 @@
+import { NextApiRequest } from "next";
 import getRedisClient from "@/infra/redis";
 import { CustomError } from "@/infra/errors";
+
+export function getClientIp(req: NextApiRequest): string {
+  const forwarded = req.headers["x-forwarded-for"];
+  if (Array.isArray(forwarded)) {
+    return forwarded[0]?.split(",")[0]?.trim() || "unknown";
+  }
+  if (typeof forwarded === "string" && forwarded.trim()) {
+    return forwarded.split(",")[0].trim();
+  }
+  return req.socket?.remoteAddress || "unknown";
+}
 
 // Classe de erro específica para rate limit — retorna HTTP 429
 export class TooManyRequestsError extends CustomError {
