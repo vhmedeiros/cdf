@@ -1,4 +1,5 @@
 import { buildTree, cleanTitle, DriveItem, FilesManifest } from "@/services/drive/buildTree";
+import { encryptDriveName, generateDriveCryptoKey } from "@/services/drive/nameCrypto";
 
 describe("buildTree pure function", () => {
   describe("cleanTitle", () => {
@@ -392,6 +393,119 @@ describe("buildTree pure function", () => {
       const mat = tree.modules[0].lessons[0].materials[0];
       expect(mat.driveFileId).toBe("target-real-video-id");
       expect(mat.kind).toBe("video");
+    });
+
+    test("Decrypts encrypted Drive names and infers kind/mime for extensionless octet-stream files", () => {
+      const key = generateDriveCryptoKey();
+      const items: DriveItem[] = [
+        {
+          id: "mod-2",
+          name: encryptDriveName("002. Segundo Módulo", key),
+          mimeType: "application/vnd.google-apps.folder",
+          parents: ["root"],
+        },
+        {
+          id: "mod-1",
+          name: encryptDriveName("001. Primeiro Módulo", key),
+          mimeType: "application/vnd.google-apps.folder",
+          parents: ["root"],
+        },
+        {
+          id: "vid-1",
+          name: encryptDriveName("001. Aula Inaugural.mp4", key),
+          mimeType: "application/octet-stream",
+          parents: ["mod-1"],
+          videoMediaMetadata: { durationMillis: "180000" },
+        },
+        {
+          id: "pdf-1",
+          name: encryptDriveName("002. Apostila.pdf", key),
+          mimeType: "application/octet-stream",
+          parents: ["mod-1"],
+        },
+        {
+          id: "md-1",
+          name: encryptDriveName("003. Resumo.md", key),
+          mimeType: "application/octet-stream",
+          parents: ["mod-1"],
+        },
+        {
+          id: "ignored-manifest",
+          name: encryptDriveName("files_manifest.json", key),
+          mimeType: "application/octet-stream",
+          parents: ["mod-1"],
+        },
+        {
+          id: "vid-2",
+          name: encryptDriveName("001. Aula Modulo 2.mp4", key),
+          mimeType: "application/octet-stream",
+          parents: ["mod-2"],
+        },
+      ];
+
+      const tree = buildTree(items, {
+        rootFolderId: "root",
+        decryptKeys: [key],
+      });
+
+      // Natural sort happens AFTER decryption: 001 before 002
+      expect(tree.modules.map((m) => m.title)).toEqual([
+        "001. Primeiro Módulo",
+        "002. Segundo Módulo",
+      ]);
+
+      const mod1Materials = tree.modules[0].lessons[0].materials;
+      expect(mod1Materials).toHaveLength(3); // files_manifest.json was ignored after decryption
+
+      expect(mod1Materials[0]).toMatchObject({
+        rawName: "001. Aula Inaugural.mp4",
+        title: "001. Aula Inaugural",
+        kind: "video",
+        mime: "video/mp4",
+        durationSeconds: 180,
+      });
+      expect(mod1Materials[1]).toMatchObject({
+        rawName: "002. Apostila.pdf",
+        title: "002. Apostila",
+        kind: "pdf",
+        mime: "application/pdf",
+      });
+      expect(mod1Materials[2]).toMatchObject({
+        rawName: "003. Resumo.md",
+        title: "003. Resumo",
+        kind: "markdown",
+        mime: "text/markdown",
+      });
+    });
+
+    test("Throws clear error when encrypted Drive items are present without a valid key", () => {
+      const key = generateDriveCryptoKey();
+      const items: DriveItem[] = [
+        {
+          id: "mod-1",
+          name: encryptDriveName("001. Módulo Secreto", key),
+          mimeType: "application/vnd.google-apps.folder",
+          parents: ["root"],
+        },
+      ];
+
+      expect(() => buildTree(items, { rootFolderId: "root" })).toThrow(/DRIVE_NAME_KEY/);
+      expect(() =>
+        buildTree(items, { rootFolderId: "root", decryptKeys: [generateDriveCryptoKey()] }),
+      ).toThrow(/DRIVE_NAME_KEY/);
+    });
+
+    test("Throws clear error when compact c2_ items are present without manifestNames", () => {
+      const items: DriveItem[] = [
+        {
+          id: "mod-1",
+          name: "c2_abcdefghijklmnop",
+          mimeType: "application/vnd.google-apps.folder",
+          parents: ["root"],
+        },
+      ];
+
+      expect(() => buildTree(items, { rootFolderId: "root" })).toThrow(/manifest\.cdf/);
     });
   });
 });

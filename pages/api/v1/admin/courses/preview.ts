@@ -11,6 +11,9 @@ import {
   getDriveFileMetadata,
   GOOGLE_DRIVE_FOLDER_MIME,
 } from "@/services/drive/client";
+import { getConfiguredDriveFileKeys } from "@/services/drive/fileCrypto";
+import { loadEncryptedManifestFromDrive } from "@/services/drive/manifestCrypto";
+import { getConfiguredDriveNameKeys } from "@/services/drive/nameCrypto";
 
 const router = createRouter<NextApiRequest, NextApiResponse>();
 
@@ -63,9 +66,20 @@ async function postHandler(req: NextApiRequest, res: NextApiResponse) {
       });
     }
 
+    const decryptKeys = getConfiguredDriveNameKeys();
+    const fileKeys = getConfiguredDriveFileKeys();
+    const manifestData = await loadEncryptedManifestFromDrive(
+      items,
+      folderId,
+      decryptKeys,
+      fileKeys,
+    );
     const tree = buildTree(items, {
       rootFolderId: folderId,
       strategy: lesson_strategy as LessonStrategy,
+      manifestNames: manifestData?.names,
+      manifestEntries: manifestData?.entries,
+      decryptKeys,
     });
 
     return res.status(200).json({

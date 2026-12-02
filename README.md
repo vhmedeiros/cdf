@@ -46,6 +46,8 @@ Cursos comprados ou recebidos costumam ficar em pastas do Google Drive com cente
 
 **Leitura do Drive como função pura.** A conversão "listagem do Drive → árvore do curso" (`services/drive/buildTree.ts`) não acessa rede nem banco, o que permite testá-la com fixtures JSON. Ela cobre ordenação natural por prefixo numérico (`001.`, `01 -`, `1_`), três estratégias para identificar aulas (por pasta, por arquivo ou automática), atalhos do Drive, arquivos soltos na raiz e pastas que devem ser ignoradas.
 
+**Privacidade opcional no Drive (nomes e conteúdo cifrados).** Pastas e arquivos podem ter nomes compactos cifrados (`c2_...`, 19 caracteres fixos para não estourar o limite de caminho do Windows, sem extensão no Drive) e conteúdo cifrado em blocos de 256 KiB (`CDF2`, `AES-256-GCM`) mantendo streaming com _seek_ (`HTTP 206`) e cache local decifrado na VPS. Veja o passo a passo completo em [`docs/criptografia-drive.md`](docs/criptografia-drive.md).
+
 **Sincronização assíncrona e idempotente.** O sync roda em um worker **BullMQ** separado, com `jobId` determinístico para impedir dois syncs do mesmo curso ao mesmo tempo. Usa upsert por ID do Drive (`INSERT ... ON CONFLICT`) dentro de uma transação, e uma leitura vazia aborta o sync em vez de desativar o curso inteiro.
 
 **Autenticação sem JWT no cliente.** Sessões em tabela própria com cookie `httpOnly`, `sameSite=lax` e expiração renovada a cada uso. Senhas com bcrypt, verificação do header `Origin` nas mutações e rate-limit no Redis contra força bruta (bloqueio progressivo após 5 erros), reforçado por `limit_req` no Nginx.

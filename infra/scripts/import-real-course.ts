@@ -8,6 +8,9 @@ import EnrollmentModel from "@/models/enrollment";
 import User from "@/models/user";
 import { getAccessToken } from "@/services/drive/client";
 import { buildTree } from "@/services/drive/buildTree";
+import { getConfiguredDriveFileKeys } from "@/services/drive/fileCrypto";
+import { loadEncryptedManifestFromDrive } from "@/services/drive/manifestCrypto";
+import { getConfiguredDriveNameKeys } from "@/services/drive/nameCrypto";
 
 async function main() {
   console.log("🚀 Iniciando importação do Curso.dev direto do Google Drive...");
@@ -59,9 +62,20 @@ async function main() {
 
   // 3. Monta a árvore completa com a função pura buildTree
   console.log("🌳 Construindo árvore hierárquica Módulo → Aula → Materiais...");
+  const decryptKeys = getConfiguredDriveNameKeys();
+  const fileKeys = getConfiguredDriveFileKeys();
+  const manifestData = await loadEncryptedManifestFromDrive(
+    allFiles,
+    folderId,
+    decryptKeys,
+    fileKeys,
+  );
   const tree = buildTree(allFiles, {
     rootFolderId: folderId,
     strategy: "auto",
+    manifestNames: manifestData?.names,
+    manifestEntries: manifestData?.entries,
+    decryptKeys,
   });
 
   console.log(`- Módulos detectados: ${tree.modules.length}`);
