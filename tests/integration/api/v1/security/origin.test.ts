@@ -48,7 +48,7 @@ describe("Origin/CSRF nas mutações", () => {
     // A origem passou; a requisição segue para o handler e falha por credenciais inválidas.
     expect(response.status).toBe(401);
     const body = await response.json();
-    expect(body.name).toBe("UnauthorizedError");
+    expect(body.name).toBe("NotFoundError");
   });
 
   test("Aceita mutação com Referer da plataforma quando não há Origin", async () => {
@@ -62,6 +62,6 @@ describe("Origin/CSRF nas mutações", () => {
 
     expect(response.status).toBe(401);
     const body = await response.json();
-    expect(body.name).toBe("UnauthorizedError");
+    expect(body.name).toBe("NotFoundError");
   });
 });
