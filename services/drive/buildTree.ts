@@ -1,3 +1,5 @@
+import { decryptDriveName, isEncryptedDriveName } from "./nameCrypto";
+
 export type DriveItem = {
   id: string;
   name: string;
@@ -78,10 +80,17 @@ export type ParsedTree = {
   materialsCount: number;
 };
 
+export type ManifestPathEntry = {
+  durationSeconds?: number;
+  sizeBytes?: number;
+};
+
 export type BuildTreeOptions = {
   rootFolderId: string;
   strategy?: "auto" | "folders" | "files";
   manifest?: FilesManifest | null;
+  manifestEntries?: Record<string, ManifestPathEntry> | null;
+  decryptKeys?: string | Buffer | Array<string | Buffer>;
 };
 
 const FOLDER_MIME = "application/vnd.google-apps.folder";
@@ -96,6 +105,7 @@ const IGNORED_FILENAMES = new Set([
   "script.js",
   "style.css",
   "files_manifest.json",
+  "manifest.cdf",
   "player.html",
   // Arquivos de sistema que o Windows/macOS deixam nas pastas sincronizadas
   "desktop.ini",
@@ -131,34 +141,150 @@ export function naturalSortCompare(aName: string, bName: string): number {
   });
 }
 
-export function detectKind(mimeType: string, rawName?: string): MaterialKind {
-  if (mimeType.startsWith("video/")) return "video";
-  if (mimeType.startsWith("audio/")) return "audio";
-  if (mimeType === "application/pdf") return "pdf";
+const GENERIC_MIME_TYPES = new Set([
+  "",
+  "application/octet-stream",
+  "binary/octet-stream",
+  "application/x-unknown",
+]);
+
+const EXTENSION_MIME_MAP: Record<string, string> = {
+  // Video
+  mp4: "video/mp4",
+  m4v: "video/mp4",
+  webm: "video/webm",
+  mkv: "video/x-matroska",
+  mov: "video/quicktime",
+  avi: "video/x-msvideo",
+  // Audio
+  mp3: "audio/mpeg",
+  m4a: "audio/mp4",
+  wav: "audio/wav",
+  ogg: "audio/ogg",
+  oga: "audio/ogg",
+  aac: "audio/aac",
+  flac: "audio/flac",
+  opus: "audio/opus",
+  // PDF & Documents
+  pdf: "application/pdf",
+  doc: "application/msword",
+  docx: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+  ppt: "application/vnd.ms-powerpoint",
+  pptx: "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+  xls: "application/vnd.ms-excel",
+  xlsx: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+  odt: "application/vnd.oasis.opendocument.text",
+  // Images
+  png: "image/png",
+  jpg: "image/jpeg",
+  jpeg: "image/jpeg",
+  webp: "image/webp",
+  gif: "image/gif",
+  svg: "image/svg+xml",
+  bmp: "image/bmp",
+  // Text / Web / Markdown
+  md: "text/markdown",
+  mdx: "text/markdown",
+  html: "text/html",
+  htm: "text/html",
+  txt: "text/plain",
+};
+
+function getFileExtension(rawName?: string): string {
+  if (!rawName) return "";
+  const match = /\.([a-zA-Z0-9]{1,10})$/.exec(rawName.trim());
+  return match ? match[1].toLowerCase() : "";
+}
+
+/**
+ * Resolves a reliable MIME type using the decoded filename extension when Google Drive
+ * returns a generic binary MIME type (e.g. `application/octet-stream` for extensionless files).
+ */
+export function resolveMimeType(driveMime: string, rawName?: string): string {
+  const normalizedMime = (driveMime || "").trim().toLowerCase();
+  const ext = getFileExtension(rawName);
+  const mappedMime = ext ? EXTENSION_MIME_MAP[ext] : undefined;
+
+  if (mappedMime && GENERIC_MIME_TYPES.has(normalizedMime)) {
+    return mappedMime;
+  }
+
+  // Google Drive often tags .md and .html files as text/plain
   if (
-    mimeType.startsWith("application/vnd.google-apps.document") ||
-    mimeType.startsWith("application/vnd.google-apps.presentation") ||
-    mimeType.startsWith("application/vnd.google-apps.spreadsheet") ||
-    mimeType.includes("officedocument") ||
-    mimeType.includes("msword")
+    normalizedMime === "text/plain" &&
+    (ext === "md" || ext === "mdx" || ext === "html" || ext === "htm")
+  ) {
+    return mappedMime || normalizedMime;
+  }
+
+  return driveMime || mappedMime || "application/octet-stream";
+}
+
+export function detectKind(mimeType: string, rawName?: string): MaterialKind {
+  const resolvedMime = resolveMimeType(mimeType, rawName);
+
+  if (resolvedMime.startsWith("video/")) return "video";
+  if (resolvedMime.startsWith("audio/")) return "audio";
+  if (resolvedMime === "application/pdf") return "pdf";
+  if (
+    resolvedMime.startsWith("application/vnd.google-apps.document") ||
+    resolvedMime.startsWith("application/vnd.google-apps.presentation") ||
+    resolvedMime.startsWith("application/vnd.google-apps.spreadsheet") ||
+    resolvedMime.includes("officedocument") ||
+    resolvedMime.includes("msword") ||
+    resolvedMime === "application/vnd.ms-powerpoint" ||
+    resolvedMime === "application/vnd.ms-excel" ||
+    resolvedMime === "application/vnd.oasis.opendocument.text"
   ) {
     return "doc";
   }
-  if (mimeType.startsWith("image/")) return "image";
+  if (resolvedMime.startsWith("image/")) return "image";
 
   // O Drive frequentemente serve .md e .html com text/plain — checar a extensão do nome raw
   const lowerName = rawName?.toLowerCase() ?? "";
-  if (mimeType === "text/markdown" || lowerName.endsWith(".md") || lowerName.endsWith(".mdx")) {
+  if (resolvedMime === "text/markdown" || lowerName.endsWith(".md") || lowerName.endsWith(".mdx")) {
     return "markdown";
   }
-  if (mimeType === "text/html" || lowerName.endsWith(".html") || lowerName.endsWith(".htm")) {
+  if (resolvedMime === "text/html" || lowerName.endsWith(".html") || lowerName.endsWith(".htm")) {
     return "html";
   }
-  if (mimeType === "text/plain" || lowerName.endsWith(".txt")) {
+  if (resolvedMime === "text/plain" || lowerName.endsWith(".txt")) {
     return "text";
   }
 
   return "other";
+}
+
+/**
+ * Decodes encrypted `cdf1_` item names while leaving plain names untouched.
+ * Throws if encrypted items are present without a valid decryption key.
+ */
+export function decodeDriveItems(
+  items: DriveItem[],
+  decryptKeys?: string | Buffer | Array<string | Buffer>,
+): DriveItem[] {
+  return items.map((item) => {
+    if (!isEncryptedDriveName(item.name)) {
+      return item;
+    }
+
+    const result = decryptDriveName(item.name, decryptKeys);
+    if (result.error === "missing_key") {
+      throw new Error(
+        `Item cifrado encontrado no Google Drive ("${item.name}"), mas DRIVE_NAME_KEY não está configurada.`,
+      );
+    }
+    if (result.error) {
+      throw new Error(
+        `Não foi possível decifrar o item "${item.name}" do Google Drive. Verifique se DRIVE_NAME_KEY está correta.`,
+      );
+    }
+
+    return {
+      ...item,
+      name: result.name,
+    };
+  });
 }
 
 /**
@@ -167,12 +293,15 @@ export function detectKind(mimeType: string, rawName?: string): MaterialKind {
  * Curso -> Módulos -> Aulas -> Materiais, sem nenhum efeito colateral.
  */
 export function buildTree(items: DriveItem[], options: BuildTreeOptions): ParsedTree {
-  const { rootFolderId, strategy = "auto", manifest } = options;
+  const { rootFolderId, strategy = "auto", manifest, manifestEntries, decryptKeys } = options;
+
+  // 0. Decifra nomes `cdf1_` antes de filtrar, ordenar ou classificar MIME/kind
+  const decodedItems = decodeDriveItems(items, decryptKeys);
 
   // 1. Resolve atalhos do Drive e filtra itens ignorados
   const normalizedItems: DriveItem[] = [];
 
-  for (const item of items) {
+  for (const item of decodedItems) {
     if (IGNORED_FILENAMES.has(item.name.toLowerCase())) {
       continue;
     }
@@ -215,7 +344,21 @@ export function buildTree(items: DriveItem[], options: BuildTreeOptions): Parsed
     }
   }
 
-  const ctx: BuildContext = { itemsByParent, manifestDurations };
+  const manifestByPath = new Map<string, ManifestPathEntry>();
+  if (manifestEntries) {
+    for (const [relPath, entry] of Object.entries(manifestEntries)) {
+      const normalized = relPath.replace(/\\/g, "/").replace(/^\/+/, "");
+      manifestByPath.set(normalized, entry);
+    }
+  }
+
+  const ctx: BuildContext = {
+    rootFolderId,
+    itemById,
+    itemsByParent,
+    manifestDurations,
+    manifestByPath,
+  };
 
   // 3. Módulos são as subpastas diretas do rootFolderId
   const directChildren = itemsByParent.get(rootFolderId) || [];
@@ -296,15 +439,55 @@ export function buildTree(items: DriveItem[], options: BuildTreeOptions): Parsed
 }
 
 type BuildContext = {
+  rootFolderId: string;
+  itemById: Map<string, DriveItem>;
   itemsByParent: Map<string, DriveItem[]>;
   manifestDurations: Map<string, number>;
+  manifestByPath: Map<string, ManifestPathEntry>;
 };
+
+function getRelativePath(file: DriveItem, ctx: BuildContext): string {
+  const segments: string[] = [file.name];
+  const visited = new Set<string>([file.id]);
+  let parentId = file.parents?.[0];
+
+  while (parentId && parentId !== ctx.rootFolderId && !visited.has(parentId)) {
+    visited.add(parentId);
+    const parent = ctx.itemById.get(parentId);
+    if (!parent) break;
+    segments.unshift(parent.name);
+    parentId = parent.parents?.[0];
+  }
+
+  return segments.join("/");
+}
+
+function getManifestEntry(file: DriveItem, ctx: BuildContext): ManifestPathEntry | undefined {
+  if (ctx.manifestByPath.size === 0) return undefined;
+  return ctx.manifestByPath.get(getRelativePath(file, ctx));
+}
 
 function getDuration(file: DriveItem, ctx: BuildContext): number {
   if (file.videoMediaMetadata?.durationMillis) {
     return Math.round(Number(file.videoMediaMetadata.durationMillis) / 1000);
   }
-  return ctx.manifestDurations.get(file.id) ?? 0;
+  const legacyDuration = ctx.manifestDurations.get(file.id);
+  if (legacyDuration !== undefined) {
+    return legacyDuration;
+  }
+  const pathEntry = getManifestEntry(file, ctx);
+  if (pathEntry && typeof pathEntry.durationSeconds === "number") {
+    return Math.round(pathEntry.durationSeconds);
+  }
+  return 0;
+}
+
+function getSizeBytes(file: DriveItem, ctx: BuildContext): number {
+  const pathEntry = getManifestEntry(file, ctx);
+  if (pathEntry && typeof pathEntry.sizeBytes === "number") {
+    return pathEntry.sizeBytes;
+  }
+  return file.size ? Number(file.size) : 0;
 }
 
 function toMaterial(
@@ -313,13 +496,14 @@ function toMaterial(
   position: number,
   title: string = cleanTitle(file.name),
 ): ParsedMaterial {
+  const resolvedMime = resolveMimeType(file.mimeType, file.name);
   return {
     driveFileId: file.id,
     rawName: file.name,
     title,
-    kind: detectKind(file.mimeType, file.name),
-    mime: file.mimeType,
-    sizeBytes: file.size ? Number(file.size) : 0,
+    kind: detectKind(resolvedMime, file.name),
+    mime: resolvedMime,
+    sizeBytes: getSizeBytes(file, ctx),
     durationSeconds: getDuration(file, ctx),
     md5: file.md5Checksum,
     driveModifiedTime: file.modifiedTime,

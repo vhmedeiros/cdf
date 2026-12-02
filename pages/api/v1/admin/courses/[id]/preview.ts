@@ -1,10 +1,13 @@
 import { NextApiRequest, NextApiResponse } from "next";
 import { createRouter } from "next-connect";
 import controller from "@/infra/controller";
-import { NotFoundError } from "@/infra/errors";
+import { NotFoundError, ValidationError } from "@/infra/errors";
 import CourseModel from "@/models/course";
 import { buildTree } from "@/services/drive/buildTree";
 import { fetchDriveFolderItems } from "@/services/drive/client";
+import { getConfiguredDriveFileKeys } from "@/services/drive/fileCrypto";
+import { loadEncryptedManifestFromDrive } from "@/services/drive/manifestCrypto";
+import { getConfiguredDriveNameKeys } from "@/services/drive/nameCrypto";
 
 const router = createRouter<NextApiRequest, NextApiResponse>();
 
@@ -21,11 +24,29 @@ async function postHandler(req: NextApiRequest, res: NextApiResponse) {
   }
 
   // Busca itens do Drive e monta a árvore em memória (sem salvar no banco)
-  const items = await fetchDriveFolderItems(course.drive_folder_id);
-  const preview = buildTree(items, {
-    rootFolderId: course.drive_folder_id,
-    strategy: course.lesson_strategy,
-  });
+  let preview;
+  try {
+    const items = await fetchDriveFolderItems(course.drive_folder_id);
+    const decryptKeys = getConfiguredDriveNameKeys();
+    const fileKeys = getConfiguredDriveFileKeys();
+    const manifestEntries = await loadEncryptedManifestFromDrive(
+      items,
+      course.drive_folder_id,
+      decryptKeys,
+      fileKeys,
+    );
+    preview = buildTree(items, {
+      rootFolderId: course.drive_folder_id,
+      strategy: course.lesson_strategy,
+      manifestEntries,
+      decryptKeys,
+    });
+  } catch (err: any) {
+    throw new ValidationError({
+      message: `Erro ao pré-visualizar pasta do Drive: ${err.message}`,
+      action: "Verifique a permissão da Service Account e a variável DRIVE_NAME_KEY.",
+    });
+  }
 
   return res.status(200).json({
     course_id: course.id,

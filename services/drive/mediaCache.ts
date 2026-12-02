@@ -2,6 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { ServerResponse } from "node:http";
 import { getAccessToken } from "./client";
+import { Cdf2ProgressiveDecryptor, getConfiguredDriveFileKeys } from "./fileCrypto";
 
 const CACHE_DIR = path.join(process.cwd(), ".cache", "media");
 
@@ -86,9 +87,28 @@ export function evictOldCacheFiles(bytesToReserve: number = 0): void {
 }
 
 export function getExtensionFromMime(mimeType: string): string {
-  if (mimeType.includes("mp4")) return "mp4";
-  if (mimeType.includes("mpeg") || mimeType.includes("mp3")) return "mp3";
-  if (mimeType.includes("pdf")) return "pdf";
+  const normalized = (mimeType || "").split(";")[0].trim().toLowerCase();
+  if (normalized === "video/webm") return "webm";
+  if (normalized === "video/x-matroska") return "mkv";
+  if (normalized === "video/quicktime") return "mov";
+  if (normalized === "video/x-msvideo") return "avi";
+  if (normalized.includes("mp4") && normalized.startsWith("audio/")) return "m4a";
+  if (normalized.includes("mp4")) return "mp4";
+  if (normalized.includes("mpeg") || normalized.includes("mp3")) return "mp3";
+  if (normalized.includes("wav")) return "wav";
+  if (normalized.includes("ogg")) return "ogg";
+  if (normalized.includes("flac")) return "flac";
+  if (normalized.includes("aac")) return "aac";
+  if (normalized.includes("opus")) return "opus";
+  if (normalized.includes("pdf")) return "pdf";
+  if (normalized === "image/png") return "png";
+  if (normalized === "image/jpeg") return "jpg";
+  if (normalized === "image/webp") return "webp";
+  if (normalized === "image/gif") return "gif";
+  if (normalized === "image/svg+xml") return "svg";
+  if (normalized === "text/markdown") return "md";
+  if (normalized === "text/html") return "html";
+  if (normalized === "text/plain") return "txt";
   return "bin";
 }
 
@@ -152,21 +172,29 @@ export async function ensureMediaCached(
       );
     }
 
-    const fileStream = fs.createWriteStream(tempPath);
-
     if (!res.body) {
       throw new Error("Resposta do Drive sem body.");
     }
 
     const reader = res.body.getReader();
+    const decryptor = new Cdf2ProgressiveDecryptor(getConfiguredDriveFileKeys());
+    const outFd = fs.openSync(tempPath, "w");
 
     try {
       while (true) {
         const { done, value } = await reader.read();
         if (done) break;
-        fileStream.write(value);
+        const plainBuffers = decryptor.feed(Buffer.from(value));
+        for (const buf of plainBuffers) {
+          fs.writeSync(outFd, buf);
+        }
       }
-      fileStream.end();
+
+      for (const buf of decryptor.finish()) {
+        fs.writeSync(outFd, buf);
+      }
+
+      fs.closeSync(outFd);
 
       // Garante espaço no limite LRU antes de mover o arquivo para o cache definitivo
       try {
@@ -179,6 +207,9 @@ export async function ensureMediaCached(
       touchCacheFile(finalPath);
       return finalPath;
     } catch (err) {
+      try {
+        fs.closeSync(outFd);
+      } catch {}
       if (fs.existsSync(tempPath)) {
         fs.unlinkSync(tempPath);
       }
@@ -197,7 +228,7 @@ export async function ensureMediaCached(
  * Retorna `null` para sintaxe inválida/multi-range e `"unsatisfiable"` quando o range
  * não pode ser atendido.
  */
-function parseRangeHeader(
+export function parseRangeHeader(
   rangeHeader: string,
   totalSize: number,
 ): { start: number; end: number } | "unsatisfiable" | null {

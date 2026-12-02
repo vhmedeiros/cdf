@@ -2,6 +2,9 @@ import database from "@/infra/database";
 import CourseModel from "@/models/course";
 import { buildTree } from "@/services/drive/buildTree";
 import { fetchDriveFolderItems } from "@/services/drive/client";
+import { getConfiguredDriveFileKeys } from "@/services/drive/fileCrypto";
+import { loadEncryptedManifestFromDrive } from "@/services/drive/manifestCrypto";
+import { getConfiguredDriveNameKeys } from "@/services/drive/nameCrypto";
 
 export type SyncCourseJobData = {
   courseId: string;
@@ -34,10 +37,20 @@ export async function processSyncCourse(data: SyncCourseJobData) {
     // 2. Busca arquivos do Drive
     const items = await fetchDriveFolderItems(course.drive_folder_id);
 
-    // 3. Constrói a árvore usando a função pura
+    // 3. Constrói a árvore usando a função pura (carregando manifest.cdf se existir)
+    const decryptKeys = getConfiguredDriveNameKeys();
+    const fileKeys = getConfiguredDriveFileKeys();
+    const manifestEntries = await loadEncryptedManifestFromDrive(
+      items,
+      course.drive_folder_id,
+      decryptKeys,
+      fileKeys,
+    );
     const tree = buildTree(items, {
       rootFolderId: course.drive_folder_id,
       strategy: course.lesson_strategy,
+      manifestEntries,
+      decryptKeys,
     });
 
     // 4. Se não for dryRun, salva no banco

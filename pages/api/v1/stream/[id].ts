@@ -7,6 +7,7 @@ import database from "@/infra/database";
 import { ForbiddenError, NotFoundError, UnauthorizedError } from "@/infra/errors";
 import EnrollmentModel from "@/models/enrollment";
 import { getDriveFileStream } from "@/services/drive/client";
+import { probeDriveFileFormat, streamCdf2DriveFile } from "@/services/drive/driveStream";
 import {
   isMediaCached,
   getCachePath,
@@ -102,37 +103,64 @@ async function getHandler(req: NextApiRequest, res: NextApiResponse) {
     console.error("Erro no background cache do Drive:", err);
   });
 
-  // 4b. Transmite o stream diretamente do Google Drive com suporte a Range sem esperar o download
+  // 4b. Transmite o stream diretamente do Google Drive (com decifragem CDF2 on-the-fly se cifrado)
   try {
-    const driveRes = await getDriveFileStream(material.drive_file_id, rangeHeader);
-    if (driveRes && (driveRes.ok || driveRes.status === 206)) {
-      const contentType = driveRes.headers.get("content-type") || material.mime;
-      const contentLength = driveRes.headers.get("content-length");
-      const contentRange = driveRes.headers.get("content-range");
-      const acceptRanges = driveRes.headers.get("accept-ranges") || "bytes";
+    const probe = await probeDriveFileFormat(material.drive_file_id);
 
-      const headers: Record<string, string> = {
-        "Content-Type": contentType,
-        "Accept-Ranges": acceptRanges,
-      };
+    if (probe?.isEncrypted) {
+      const streamed = await streamCdf2DriveFile({
+        driveFileId: material.drive_file_id,
+        header: probe.header,
+        matchedKey: probe.matchedKey,
+        mimeType: material.mime,
+        isPdf: material.kind === "pdf",
+        rangeHeader,
+        req,
+        res,
+      });
+      if (streamed) return;
+    } else if (probe && !probe.isEncrypted) {
+      const driveRes = await getDriveFileStream(material.drive_file_id, rangeHeader);
+      if (driveRes && (driveRes.ok || driveRes.status === 206)) {
+        const driveContentType = driveRes.headers
+          .get("content-type")
+          ?.split(";")[0]
+          .trim()
+          .toLowerCase();
+        const isGenericDriveType =
+          !driveContentType ||
+          driveContentType === "application/octet-stream" ||
+          driveContentType === "binary/octet-stream";
+        const contentType = isGenericDriveType
+          ? material.mime
+          : driveRes.headers.get("content-type") || material.mime;
+        const contentLength = driveRes.headers.get("content-length");
+        const contentRange = driveRes.headers.get("content-range");
+        const acceptRanges = driveRes.headers.get("accept-ranges") || "bytes";
 
-      if (contentLength) headers["Content-Length"] = contentLength;
-      if (contentRange) headers["Content-Range"] = contentRange;
+        const headers: Record<string, string> = {
+          "Content-Type": contentType,
+          "Accept-Ranges": acceptRanges,
+        };
 
-      if (material.kind === "pdf") {
-        headers["Content-Disposition"] = 'inline; filename="documento.pdf"';
+        if (contentLength) headers["Content-Length"] = contentLength;
+        if (contentRange) headers["Content-Range"] = contentRange;
+
+        if (material.kind === "pdf") {
+          headers["Content-Disposition"] = 'inline; filename="documento.pdf"';
+        }
+
+        res.writeHead(driveRes.status, headers);
+
+        if (driveRes.body) {
+          const nodeStream = Readable.fromWeb(driveRes.body as any);
+          req.on("close", () => {
+            nodeStream.destroy();
+          });
+          return nodeStream.pipe(res);
+        }
+        return res.end();
       }
-
-      res.writeHead(driveRes.status, headers);
-
-      if (driveRes.body) {
-        const nodeStream = Readable.fromWeb(driveRes.body as any);
-        req.on("close", () => {
-          nodeStream.destroy();
-        });
-        return nodeStream.pipe(res);
-      }
-      return res.end();
     }
   } catch (streamErr) {
     console.error("Erro no stream direto do Drive, caindo para fallback:", streamErr);
