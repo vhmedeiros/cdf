@@ -11,8 +11,9 @@ export default function MobileBottomNav() {
   const [accountDrawerOpen, setAccountDrawerOpen] = useState(false);
   const [passwordModalOpen, setPasswordModalOpen] = useState(false);
 
-  // Não exibe a barra inferior na tela de login
-  if (router.pathname === "/login") {
+  // Não exibe a barra inferior nas telas públicas de autenticação/acesso
+  const authRoutes = new Set(["/login", "/esqueci-senha", "/redefinir-senha", "/invites/[token]"]);
+  if (authRoutes.has(router.pathname)) {
     return null;
   }
 

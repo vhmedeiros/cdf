@@ -1,5 +1,22 @@
 import nodemailer from "nodemailer";
 
+function isConfigured(): boolean {
+  if (process.env.NODE_ENV !== "production") {
+    return true;
+  }
+
+  return Boolean(process.env.EMAIL_SMTP_HOST?.trim());
+}
+
+function escapeHtml(value: string): string {
+  return value
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+}
+
 // Configuração do transporter do nodemailer
 // Em desenvolvimento: conecta ao Mailcatcher (localhost:1025)
 // Em produção: conecta ao servidor SMTP real configurado no .env
@@ -19,6 +36,9 @@ function getTransport() {
     port,
     secure,
     auth,
+    connectionTimeout: 10000,
+    greetingTimeout: 10000,
+    socketTimeout: 15000,
   });
 }
 
@@ -45,6 +65,8 @@ async function send({ to, subject, text, html }: SendEmailInput) {
 }
 
 const email = {
+  isConfigured,
+  escapeHtml,
   send,
 };
 

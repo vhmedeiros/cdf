@@ -1,8 +1,9 @@
 import React, { useState } from "react";
 import Head from "next/head";
+import Link from "next/link";
 import { useRouter } from "next/router";
 import { useSWRConfig } from "swr";
-import { Lock, Mail, ArrowRight, ShieldCheck } from "lucide-react";
+import { Lock, Mail, ArrowRight, ShieldCheck, CheckCircle2 } from "lucide-react";
 
 export default function LoginPage() {
   const router = useRouter();
@@ -11,6 +12,8 @@ export default function LoginPage() {
   const [password, setPassword] = useState("");
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  const resetSuccess = router.query.reset === "success";
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -58,7 +61,7 @@ export default function LoginPage() {
         <title>Entrar — Aula</title>
       </Head>
 
-      <div className="min-h-screen bg-[#0b0b0c] flex items-center justify-center p-4">
+      <div className="min-h-screen min-h-[100dvh] bg-[#0b0b0c] flex items-center justify-center p-4 pt-[max(1rem,env(safe-area-inset-top))] pb-[max(1rem,env(safe-area-inset-bottom))] relative overflow-hidden">
         {/* Glow de fundo dourado */}
         <div className="absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 w-96 h-96 bg-[#d4af37]/5 rounded-full blur-3xl pointer-events-none" />
 
@@ -76,6 +79,13 @@ export default function LoginPage() {
             </p>
           </div>
 
+          {resetSuccess && !error && (
+            <div className="p-3 rounded-lg bg-[#6fbf73]/10 border border-[#6fbf73]/30 text-xs text-[#6fbf73] flex items-center justify-center gap-2 text-center">
+              <CheckCircle2 className="w-4 h-4 shrink-0" />
+              <span>Senha redefinida com sucesso! Entre com sua nova senha.</span>
+            </div>
+          )}
+
           {error && (
             <div className="p-3 rounded-lg bg-[#e5484d]/10 border border-[#e5484d]/30 text-xs text-[#e5484d] text-center">
               {error}
@@ -84,12 +94,16 @@ export default function LoginPage() {
 
           <form onSubmit={handleSubmit} className="space-y-4">
             <div className="space-y-1">
-              <label className="text-xs text-[#9a978f] font-medium">E-mail</label>
+              <label htmlFor="login-email" className="text-xs text-[#9a978f] font-medium">
+                E-mail
+              </label>
               <div className="relative">
-                <Mail className="absolute left-3 top-2.5 w-4 h-4 text-[#9a978f]" />
+                <Mail className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-[#9a978f] pointer-events-none" />
                 <input
+                  id="login-email"
                   type="email"
                   required
+                  autoComplete="email"
                   value={email}
                   onChange={(e) => setEmail(e.target.value)}
                   placeholder="seu@email.com"
@@ -99,12 +113,24 @@ export default function LoginPage() {
             </div>
 
             <div className="space-y-1">
-              <label className="text-xs text-[#9a978f] font-medium">Senha</label>
+              <div className="flex items-center justify-between gap-2">
+                <label htmlFor="login-password" className="text-xs text-[#9a978f] font-medium">
+                  Senha
+                </label>
+                <Link
+                  href="/esqueci-senha"
+                  className="inline-flex items-center min-h-[44px] sm:min-h-0 -my-2 sm:my-0 px-1 text-xs text-[#d4af37] hover:text-[#f5d76e] transition"
+                >
+                  Esqueci minha senha
+                </Link>
+              </div>
               <div className="relative">
-                <Lock className="absolute left-3 top-2.5 w-4 h-4 text-[#9a978f]" />
+                <Lock className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-[#9a978f] pointer-events-none" />
                 <input
+                  id="login-password"
                   type="password"
                   required
+                  autoComplete="current-password"
                   value={password}
                   onChange={(e) => setPassword(e.target.value)}
                   placeholder="••••••••"
