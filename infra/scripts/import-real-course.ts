@@ -64,7 +64,7 @@ async function main() {
   console.log("🌳 Construindo árvore hierárquica Módulo → Aula → Materiais...");
   const decryptKeys = getConfiguredDriveNameKeys();
   const fileKeys = getConfiguredDriveFileKeys();
-  const manifestEntries = await loadEncryptedManifestFromDrive(
+  const manifestData = await loadEncryptedManifestFromDrive(
     allFiles,
     folderId,
     decryptKeys,
@@ -73,7 +73,8 @@ async function main() {
   const tree = buildTree(allFiles, {
     rootFolderId: folderId,
     strategy: "auto",
-    manifestEntries,
+    manifestNames: manifestData?.names,
+    manifestEntries: manifestData?.entries,
     decryptKeys,
   });
 

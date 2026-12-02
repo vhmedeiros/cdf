@@ -21,12 +21,16 @@ import {
   parseAndVerifyCdf2Header,
   plainRangeToEncryptedChunks,
 } from "@/services/drive/fileCrypto";
-import { decodeCdfManifest, ENCRYPTED_MANIFEST_FILENAME } from "@/services/drive/manifestCrypto";
+import {
+  decodeCdfManifest,
+  ENCRYPTED_MANIFEST_FILENAME,
+  getCompactManifestFileName,
+} from "@/services/drive/manifestCrypto";
 import { extractLocalMediaDurationSeconds } from "@/services/drive/mediaDuration";
 import {
-  decryptDriveName,
-  encryptDriveName,
   generateDriveCryptoKey,
+  hashCompactDriveName,
+  isCompactDriveName,
   parseCryptoKey,
 } from "@/services/drive/nameCrypto";
 
@@ -287,22 +291,26 @@ describe("End-to-end Fase 2: CLI file encryption + MP4 duration + manifest + bui
     expect(filesSummary.manifestEntriesCount).toBe(2);
     expect(filesSummary.manifestPath).toBeTruthy();
 
-    // Check manifest.cdf is encrypted on disk with encrypted filename
+    // Check manifest.cdf is encrypted on disk with compact 19-char filename
     const manifestName = path.basename(filesSummary.manifestPath!);
-    expect(decryptDriveName(manifestName, nameKey).name).toBe(ENCRYPTED_MANIFEST_FILENAME);
+    expect(manifestName).toBe(getCompactManifestFileName(nameKey));
     const decodedManifest = decodeCdfManifest(fs.readFileSync(filesSummary.manifestPath!), [
       fileKey,
     ]);
+    expect(decodedManifest.version).toBe(2);
+    expect(decodedManifest.names?.[manifestName]).toBe(ENCRYPTED_MANIFEST_FILENAME);
     expect(decodedManifest.entries["001. Modulo Teste/01. Aula MP4/001. Video.mp4"]).toEqual({
       sizeBytes: mp4Bytes.length,
       durationSeconds: 315,
     });
 
-    // Check files on disk are CDF2 encrypted
-    const encModName = encryptDriveName("001. Modulo Teste", nameKey);
-    const encLesName = encryptDriveName("01. Aula MP4", nameKey);
-    const encVidName = encryptDriveName("001. Video.mp4", nameKey);
-    const encPdfName = encryptDriveName("002. Apostila.pdf", nameKey);
+    // Check files on disk are compact c2_ (19 chars) and CDF2 encrypted
+    const encModName = hashCompactDriveName("001. Modulo Teste", nameKey);
+    const encLesName = hashCompactDriveName("01. Aula MP4", nameKey);
+    const encVidName = hashCompactDriveName("001. Video.mp4", nameKey);
+    const encPdfName = hashCompactDriveName("002. Apostila.pdf", nameKey);
+    expect(isCompactDriveName(encModName)).toBe(true);
+    expect(encVidName).toHaveLength(19);
 
     const encVidPath = path.join(courseDir, encModName, encLesName, encVidName);
     expect(inspectLocalCdf2File(encVidPath, [fileKey])?.header.originalSize).toBe(mp4Bytes.length);
@@ -346,6 +354,7 @@ describe("End-to-end Fase 2: CLI file encryption + MP4 duration + manifest + bui
     const tree = buildTree(simulatedDriveItems, {
       rootFolderId: "root",
       decryptKeys: [nameKey],
+      manifestNames: decodedManifest.names,
       manifestEntries: decodedManifest.entries,
     });
 

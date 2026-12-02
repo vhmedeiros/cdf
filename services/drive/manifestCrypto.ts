@@ -1,22 +1,53 @@
-import { getDriveFileStream } from "./client";
-import { DriveItem } from "./buildTree";
+import { DriveItem, ManifestPathEntry } from "./buildTree";
 import { decryptCdf2Buffer, encryptBufferToCdf2, getConfiguredDriveFileKeys } from "./fileCrypto";
-import { decryptDriveName, getConfiguredDriveNameKeys, isEncryptedDriveName } from "./nameCrypto";
+import { getDriveFileStream } from "./client";
+import {
+  decryptDriveName,
+  getConfiguredDriveNameKeys,
+  hashCompactDriveName,
+  isCompactDriveName,
+  isEncryptedDriveName,
+} from "./nameCrypto";
 
 export const ENCRYPTED_MANIFEST_FILENAME = "manifest.cdf";
 
-export type CdfManifestEntry = {
-  durationSeconds?: number;
-  sizeBytes?: number;
-};
+export type CdfManifestEntry = ManifestPathEntry;
 
 export type CdfManifest = {
-  version: 1;
+  version: 1 | 2;
+  names?: Record<string, string>;
+  entries: Record<string, CdfManifestEntry>;
+};
+
+export type LoadedManifestData = {
+  names: Record<string, string>;
   entries: Record<string, CdfManifestEntry>;
 };
 
 export function normalizeManifestPath(relPath: string): string {
   return relPath.replace(/\\/g, "/").replace(/^\/+/, "");
+}
+
+export function getCompactManifestFileName(keyInput: string | Buffer): string {
+  return hashCompactDriveName(ENCRYPTED_MANIFEST_FILENAME, keyInput);
+}
+
+export function isManifestItemName(name: string, nameKeys: Buffer[]): boolean {
+  const lower = name.toLowerCase();
+  if (lower === ENCRYPTED_MANIFEST_FILENAME) {
+    return true;
+  }
+
+  if (isEncryptedDriveName(name) && nameKeys.length > 0) {
+    const dec = decryptDriveName(name, nameKeys);
+    return !dec.error && dec.name.toLowerCase() === ENCRYPTED_MANIFEST_FILENAME;
+  }
+
+  if (isCompactDriveName(name) && nameKeys.length > 0) {
+    return nameKeys.some((k) => getCompactManifestFileName(k) === name);
+  }
+
+  return false;
 }
 
 export function encodeCdfManifest(manifest: CdfManifest, masterKey: Buffer): Buffer {
@@ -28,38 +59,36 @@ export function decodeCdfManifest(encryptedBuffer: Buffer, candidateKeys: Buffer
   const plain = decryptCdf2Buffer(encryptedBuffer, candidateKeys);
   const parsed = JSON.parse(plain.toString("utf8"));
 
-  if (!parsed || parsed.version !== 1 || typeof parsed.entries !== "object" || !parsed.entries) {
+  if (
+    !parsed ||
+    (parsed.version !== 1 && parsed.version !== 2) ||
+    typeof parsed.entries !== "object" ||
+    !parsed.entries
+  ) {
     throw new Error("Formato inválido no manifesto cifrado (manifest.cdf).");
+  }
+
+  if (parsed.names !== undefined && (typeof parsed.names !== "object" || parsed.names === null)) {
+    throw new Error("Mapa de nomes inválido no manifesto cifrado (manifest.cdf).");
   }
 
   return parsed as CdfManifest;
 }
 
 /**
- * Checks if the course root folder on Drive contains a `manifest.cdf` (plain or `cdf1_`-named)
- * and, if so, downloads and decrypts its entries map. Returns `null` when absent.
+ * Checks if the course root folder on Drive contains a `manifest.cdf` (`plain`, `cdf1_`, or `c2_`)
+ * and, if so, downloads and decrypts its name map and entries map. Returns `null` when absent.
  */
 export async function loadEncryptedManifestFromDrive(
   items: DriveItem[],
   rootFolderId: string,
   nameKeys: Buffer[] = getConfiguredDriveNameKeys(),
   fileKeys: Buffer[] = getConfiguredDriveFileKeys(),
-): Promise<Record<string, CdfManifestEntry> | null> {
-  const manifestItem = items.find((item) => {
-    if (!item.parents?.includes(rootFolderId)) return false;
-
-    const lower = item.name.toLowerCase();
-    if (lower === ENCRYPTED_MANIFEST_FILENAME) {
-      return true;
-    }
-
-    if (isEncryptedDriveName(item.name) && nameKeys.length > 0) {
-      const dec = decryptDriveName(item.name, nameKeys);
-      return !dec.error && dec.name.toLowerCase() === ENCRYPTED_MANIFEST_FILENAME;
-    }
-
-    return false;
-  });
+): Promise<LoadedManifestData | null> {
+  const manifestItem = items.find(
+    (item) =>
+      Boolean(item.parents?.includes(rootFolderId)) && isManifestItemName(item.name, nameKeys),
+  );
 
   if (!manifestItem) {
     return null;
@@ -72,5 +101,8 @@ export async function loadEncryptedManifestFromDrive(
 
   const rawBuffer = Buffer.from(await res.arrayBuffer());
   const decoded = decodeCdfManifest(rawBuffer, fileKeys);
-  return decoded.entries;
+  return {
+    names: decoded.names ?? {},
+    entries: decoded.entries,
+  };
 }

@@ -40,7 +40,7 @@ export async function processSyncCourse(data: SyncCourseJobData) {
     // 3. Constrói a árvore usando a função pura (carregando manifest.cdf se existir)
     const decryptKeys = getConfiguredDriveNameKeys();
     const fileKeys = getConfiguredDriveFileKeys();
-    const manifestEntries = await loadEncryptedManifestFromDrive(
+    const manifestData = await loadEncryptedManifestFromDrive(
       items,
       course.drive_folder_id,
       decryptKeys,
@@ -49,7 +49,8 @@ export async function processSyncCourse(data: SyncCourseJobData) {
     const tree = buildTree(items, {
       rootFolderId: course.drive_folder_id,
       strategy: course.lesson_strategy,
-      manifestEntries,
+      manifestNames: manifestData?.names,
+      manifestEntries: manifestData?.entries,
       decryptKeys,
     });
 

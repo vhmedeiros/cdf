@@ -29,7 +29,7 @@ async function postHandler(req: NextApiRequest, res: NextApiResponse) {
     const items = await fetchDriveFolderItems(course.drive_folder_id);
     const decryptKeys = getConfiguredDriveNameKeys();
     const fileKeys = getConfiguredDriveFileKeys();
-    const manifestEntries = await loadEncryptedManifestFromDrive(
+    const manifestData = await loadEncryptedManifestFromDrive(
       items,
       course.drive_folder_id,
       decryptKeys,
@@ -38,7 +38,8 @@ async function postHandler(req: NextApiRequest, res: NextApiResponse) {
     preview = buildTree(items, {
       rootFolderId: course.drive_folder_id,
       strategy: course.lesson_strategy,
-      manifestEntries,
+      manifestNames: manifestData?.names,
+      manifestEntries: manifestData?.entries,
       decryptKeys,
     });
   } catch (err: any) {

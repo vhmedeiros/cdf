@@ -13,6 +13,8 @@ import {
   decodeCdfManifest,
   encodeCdfManifest,
   ENCRYPTED_MANIFEST_FILENAME,
+  getCompactManifestFileName,
+  isManifestItemName,
   normalizeManifestPath,
 } from "../../services/drive/manifestCrypto";
 import { extractLocalMediaDurationSeconds } from "../../services/drive/mediaDuration";
@@ -21,6 +23,8 @@ import {
   encryptDriveName,
   generateDriveCryptoKey,
   getConfiguredDriveNameKeys,
+  hashCompactDriveName,
+  isCompactDriveName,
   isEncryptedDriveName,
   parseCryptoKey,
 } from "../../services/drive/nameCrypto";
@@ -29,6 +33,7 @@ const OS_JUNK_FILES = new Set(["desktop.ini", "thumbs.db", ".ds_store"]);
 const WINDOWS_SAFE_PATH_LIMIT = 255;
 
 export type TransformMode = "encrypt" | "decrypt";
+export type NameFormat = "compact" | "stateless";
 
 export type PlannedRename = {
   fromPath: string;
@@ -41,16 +46,20 @@ export type PlannedRename = {
 export type TransformPlan = {
   rootPath: string;
   mode: TransformMode;
+  format: NameFormat;
   renames: PlannedRename[];
   junkToDelete: string[];
   skippedAlreadyTarget: number;
   skippedJunk: number;
   longPaths: string[];
+  generatedNames: Record<string, string>;
 };
 
 export type PlanOptions = {
   mode: TransformMode;
   keys: Buffer[];
+  format?: NameFormat;
+  manifestNames?: Record<string, string>;
   includeRoot?: boolean;
   cleanJunk?: boolean;
   allowLongPaths?: boolean;
@@ -86,6 +95,9 @@ export function planCourseNameTransform(rootDir: string, options: PlanOptions): 
   }
 
   const primaryKey = options.keys[0];
+  const format: NameFormat = options.format ?? "compact";
+  const manifestNames = options.manifestNames ?? {};
+  const generatedNames: Record<string, string> = { ...manifestNames };
   const renames: PlannedRename[] = [];
   const junkToDelete: string[] = [];
   let skippedAlreadyTarget = 0;
@@ -93,19 +105,55 @@ export function planCourseNameTransform(rootDir: string, options: PlanOptions): 
 
   function transformName(currentName: string): { nextName: string | null; reason?: string } {
     if (options.mode === "encrypt") {
+      if (isCompactDriveName(currentName)) {
+        if (generatedNames[currentName]) {
+          return { nextName: null, reason: "already_compact" };
+        }
+        throw new Error(
+          `Item compacto "${currentName}" já existe na pasta, mas não foi encontrado no manifest.cdf.`,
+        );
+      }
+
       if (isEncryptedDriveName(currentName)) {
         const existing = decryptDriveName(currentName, options.keys);
         if (!existing.error) {
-          return { nextName: null, reason: "already_encrypted" };
+          if (format === "stateless") {
+            return { nextName: null, reason: "already_encrypted" };
+          }
+          // Migrate cdf1_ -> c2_ compact name if encrypting in compact mode
+          const compact = hashCompactDriveName(existing.name, primaryKey);
+          generatedNames[compact] = existing.name;
+          return { nextName: compact };
         }
         throw new Error(
           `Item "${currentName}" já possui prefixo cdf1_, mas não pôde ser validado com a chave informada.`,
         );
       }
+
+      if (format === "compact") {
+        const compact = hashCompactDriveName(currentName, primaryKey);
+        const existingMapped = generatedNames[compact];
+        if (existingMapped && existingMapped !== currentName) {
+          throw new Error(
+            `Colisão rara de hash compacto (${compact}) entre "${existingMapped}" e "${currentName}".`,
+          );
+        }
+        generatedNames[compact] = currentName;
+        return { nextName: compact };
+      }
+
       return { nextName: encryptDriveName(currentName, primaryKey) };
     }
 
-    // mode === "decrypt"
+    // mode === "decrypt" (supports both c2_ via manifest and cdf1_ stateless)
+    if (isCompactDriveName(currentName)) {
+      const plain = manifestNames[currentName];
+      if (!plain) {
+        throw new Error(`Falha ao decifrar "${currentName}": item não encontrado no manifest.cdf.`);
+      }
+      return { nextName: plain };
+    }
+
     if (!isEncryptedDriveName(currentName)) {
       return { nextName: null, reason: "already_plain" };
     }
@@ -121,7 +169,7 @@ export function planCourseNameTransform(rootDir: string, options: PlanOptions): 
   // Computes the simulated final path of each node after parent folders are renamed,
   // so Windows MAX_PATH and collision checks reflect the real final paths.
   function walk(dirPath: string, simulatedDirPath: string, isRoot: boolean): void {
-    const entries = fs.readdirSync(dirPath, { withFileTypes: true });
+    const entries = fs.readdirSync(toFsPath(dirPath), { withFileTypes: true });
 
     // Sort deterministically for clean dry-run output
     entries.sort((a, b) => a.name.localeCompare(b.name));
@@ -140,6 +188,14 @@ export function planCourseNameTransform(rootDir: string, options: PlanOptions): 
         } else {
           skippedJunk += 1;
         }
+        continue;
+      }
+
+      if (!entry.isDirectory() && isRoot && isManifestItemName(entry.name, options.keys)) {
+        continue;
+      }
+
+      if (!entry.isDirectory() && entry.name.endsWith(".cdf_tmp")) {
         continue;
       }
 
@@ -183,10 +239,11 @@ export function planCourseNameTransform(rootDir: string, options: PlanOptions): 
   }
 
   const rootBaseName = path.basename(rootPath);
+  const isProtectedRoot = isEncryptedDriveName(rootBaseName) || isCompactDriveName(rootBaseName);
   const simulatedRootName =
     options.includeRoot &&
-    ((options.mode === "encrypt" && !isEncryptedDriveName(rootBaseName)) ||
-      (options.mode === "decrypt" && isEncryptedDriveName(rootBaseName)))
+    ((options.mode === "encrypt" && (!isProtectedRoot || format === "compact")) ||
+      (options.mode === "decrypt" && isProtectedRoot))
       ? (transformName(rootBaseName).nextName ?? rootBaseName)
       : rootBaseName;
   const simulatedRootPath = path.join(path.dirname(rootPath), simulatedRootName);
@@ -227,7 +284,7 @@ export function planCourseNameTransform(rootDir: string, options: PlanOptions): 
     }
     plannedTargets.add(normalizedTargetKey);
 
-    if (item.fromPath !== item.toPath && fs.existsSync(item.toPath)) {
+    if (item.fromPath !== item.toPath && fs.existsSync(toFsPath(item.toPath))) {
       throw new Error(
         `O destino "${item.toPath}" já existe no disco. Abortando para evitar sobrescrita.`,
       );
@@ -249,11 +306,13 @@ export function planCourseNameTransform(rootDir: string, options: PlanOptions): 
   return {
     rootPath,
     mode: options.mode,
+    format,
     renames,
     junkToDelete,
     skippedAlreadyTarget,
     skippedJunk,
     longPaths,
+    generatedNames,
   };
 }
 
@@ -293,9 +352,35 @@ function isManifestFileName(name: string, nameKeys: Buffer[]): boolean {
   return false;
 }
 
+function loadLocalManifestData(
+  rootDir: string,
+  nameKeys: Buffer[],
+  fileKeys: Buffer[],
+): { names: Record<string, string>; entries: Record<string, CdfManifestEntry>; paths: string[] } {
+  const names: Record<string, string> = {};
+  const entries: Record<string, CdfManifestEntry> = {};
+  const paths = findManifestPathsOnDisk(rootDir, nameKeys);
+
+  for (const manifestPath of paths) {
+    try {
+      const raw = fs.readFileSync(toFsPath(manifestPath));
+      const decoded = decodeCdfManifest(raw, fileKeys);
+      if (decoded.names) {
+        Object.assign(names, decoded.names);
+      }
+      Object.assign(entries, decoded.entries);
+    } catch {
+      // Ignore unreadable stale manifest
+    }
+  }
+
+  return { names, entries, paths };
+}
+
 function collectLocalFiles(
   rootDir: string,
   nameKeys: Buffer[],
+  manifestNames: Record<string, string> = {},
 ): Array<{ fullPath: string; plainRelPath: string; decodedName: string }> {
   const results: Array<{ fullPath: string; plainRelPath: string; decodedName: string }> = [];
 
@@ -309,12 +394,18 @@ function collectLocalFiles(
       const lower = entry.name.toLowerCase();
       if (!entry.isDirectory() && OS_JUNK_FILES.has(lower)) continue;
       if (!entry.isDirectory() && entry.name.endsWith(".cdf_tmp")) continue;
-      if (!entry.isDirectory() && isManifestFileName(entry.name, nameKeys)) continue;
+      if (!entry.isDirectory() && isManifestItemName(entry.name, nameKeys)) continue;
 
-      const decoded = isEncryptedDriveName(entry.name)
-        ? decryptDriveName(entry.name, nameKeys)
-        : { name: entry.name, wasEncrypted: false };
-      const decodedName = decoded.error ? entry.name : decoded.name;
+      let decodedName = entry.name;
+      if (isCompactDriveName(entry.name) && manifestNames[entry.name]) {
+        decodedName = manifestNames[entry.name];
+      } else if (isEncryptedDriveName(entry.name)) {
+        const decoded = decryptDriveName(entry.name, nameKeys);
+        if (!decoded.error) {
+          decodedName = decoded.name;
+        }
+      }
+
       const plainRelPath = plainPrefix ? `${plainPrefix}/${decodedName}` : decodedName;
 
       if (entry.isDirectory()) {
@@ -332,8 +423,41 @@ function collectLocalFiles(
 function findManifestPathsOnDisk(rootDir: string, nameKeys: Buffer[]): string[] {
   const entries = fs.readdirSync(toFsPath(rootDir), { withFileTypes: true });
   return entries
-    .filter((entry) => !entry.isDirectory() && isManifestFileName(entry.name, nameKeys))
+    .filter((entry) => !entry.isDirectory() && isManifestItemName(entry.name, nameKeys))
     .map((entry) => path.join(rootDir, entry.name));
+}
+
+function writeManifestToDisk(
+  rootDir: string,
+  format: NameFormat,
+  nameKey: Buffer,
+  fileKey: Buffer,
+  names: Record<string, string>,
+  entries: Record<string, CdfManifestEntry>,
+): string {
+  for (const oldManifest of findManifestPathsOnDisk(rootDir, [nameKey])) {
+    fs.unlinkSync(toFsPath(oldManifest));
+  }
+
+  const manifestName =
+    format === "compact"
+      ? getCompactManifestFileName(nameKey)
+      : encryptDriveName(ENCRYPTED_MANIFEST_FILENAME, nameKey);
+  const manifestPath = path.join(rootDir, manifestName);
+
+  const finalNames =
+    format === "compact" ? { ...names, [manifestName]: ENCRYPTED_MANIFEST_FILENAME } : undefined;
+
+  const manifestBuf = encodeCdfManifest(
+    {
+      version: 2,
+      ...(finalNames ? { names: finalNames } : {}),
+      entries,
+    },
+    fileKey,
+  );
+  fs.writeFileSync(toFsPath(manifestPath), manifestBuf);
+  return manifestPath;
 }
 
 /**
@@ -345,13 +469,23 @@ export function transformCourseWithFiles(
     mode: TransformMode;
     nameKeys: Buffer[];
     fileKeys: Buffer[];
+    format?: NameFormat;
     includeRoot?: boolean;
     cleanJunk?: boolean;
     allowLongPaths?: boolean;
     dryRun?: boolean;
   },
 ): { namePlan: TransformPlan; filesSummary: FileContentTransformSummary } {
-  const { mode, nameKeys, fileKeys, includeRoot, cleanJunk, allowLongPaths, dryRun } = options;
+  const {
+    mode,
+    nameKeys,
+    fileKeys,
+    format = "compact",
+    includeRoot,
+    cleanJunk,
+    allowLongPaths,
+    dryRun,
+  } = options;
 
   if (fileKeys.length === 0) {
     throw new Error(
@@ -360,22 +494,11 @@ export function transformCourseWithFiles(
   }
 
   const rootPath = path.resolve(rootDir);
+  const existingManifest = loadLocalManifestData(rootPath, nameKeys, fileKeys);
 
   if (mode === "encrypt") {
-    // Load existing manifest entries if re-running on an already partially-encrypted folder
-    const existingManifestEntries: Record<string, CdfManifestEntry> = {};
-    for (const existingManifestPath of findManifestPathsOnDisk(rootPath, nameKeys)) {
-      try {
-        const raw = fs.readFileSync(toFsPath(existingManifestPath));
-        const decoded = decodeCdfManifest(raw, fileKeys);
-        Object.assign(existingManifestEntries, decoded.entries);
-      } catch {
-        // Ignore unreadable legacy/stale manifest
-      }
-    }
-
     // 1. Collect metadata (original size + duration) before or regardless of name encryption
-    const preFiles = collectLocalFiles(rootPath, nameKeys);
+    const preFiles = collectLocalFiles(rootPath, nameKeys, existingManifest.names);
     const manifestEntries: Record<string, CdfManifestEntry> = {};
     let durationsDetected = 0;
     let toEncryptCount = 0;
@@ -385,7 +508,7 @@ export function transformCourseWithFiles(
       const cdf2Info = inspectLocalCdf2File(toFsPath(f.fullPath), fileKeys);
       if (cdf2Info) {
         skippedFiles += 1;
-        const prev = existingManifestEntries[f.plainRelPath];
+        const prev = existingManifest.entries[f.plainRelPath];
         const durationSeconds = prev?.durationSeconds ?? 0;
         if (durationSeconds > 0) durationsDetected += 1;
         manifestEntries[f.plainRelPath] = {
@@ -411,6 +534,8 @@ export function transformCourseWithFiles(
     const namePlan = planCourseNameTransform(rootPath, {
       mode: "encrypt",
       keys: nameKeys,
+      format,
+      manifestNames: existingManifest.names,
       includeRoot,
       cleanJunk,
       allowLongPaths: allowLongPaths || dryRun,
@@ -434,7 +559,7 @@ export function transformCourseWithFiles(
 
     // 4. Encrypt file contents atomically via .cdf_tmp
     const primaryFileKey = fileKeys[0];
-    const postFiles = collectLocalFiles(finalRootPath, nameKeys);
+    const postFiles = collectLocalFiles(finalRootPath, nameKeys, namePlan.generatedNames);
     let processedFiles = 0;
     let postSkipped = 0;
 
@@ -459,14 +584,15 @@ export function transformCourseWithFiles(
       }
     }
 
-    // 5. Remove any plain manifest.cdf if encrypted manifest name differs, and write encrypted manifest.cdf
-    for (const oldManifest of findManifestPathsOnDisk(finalRootPath, nameKeys)) {
-      fs.unlinkSync(toFsPath(oldManifest));
-    }
-    const manifestName = encryptDriveName(ENCRYPTED_MANIFEST_FILENAME, nameKeys[0]);
-    const manifestPath = path.join(finalRootPath, manifestName);
-    const manifestBuf = encodeCdfManifest({ version: 1, entries: manifestEntries }, primaryFileKey);
-    fs.writeFileSync(toFsPath(manifestPath), manifestBuf);
+    // 5. Write encrypted manifest.cdf (v2 with compact name map + size/duration entries)
+    const manifestPath = writeManifestToDisk(
+      finalRootPath,
+      format,
+      nameKeys[0],
+      primaryFileKey,
+      namePlan.generatedNames,
+      manifestEntries,
+    );
 
     return {
       namePlan,
@@ -481,8 +607,8 @@ export function transformCourseWithFiles(
   }
 
   // mode === "decrypt"
-  const preFiles = collectLocalFiles(rootPath, nameKeys);
-  const manifestsOnDisk = findManifestPathsOnDisk(rootPath, nameKeys);
+  const preFiles = collectLocalFiles(rootPath, nameKeys, existingManifest.names);
+  const manifestsOnDisk = existingManifest.paths;
   let toDecryptCount = 0;
   let skippedFiles = 0;
 
@@ -499,6 +625,7 @@ export function transformCourseWithFiles(
   const rawNamePlan = planCourseNameTransform(rootPath, {
     mode: "decrypt",
     keys: nameKeys,
+    manifestNames: existingManifest.names,
     includeRoot,
     cleanJunk,
     allowLongPaths: allowLongPaths || dryRun,
@@ -583,9 +710,10 @@ Uso:
   npx tsx infra/scripts/crypt-course-names.ts <pasta-do-curso> --decrypt [opções]
 
 Opções:
-  --encrypt          Cifra recursivamente nomes de arquivos e subpastas (sem extensão no nome final)
+  --encrypt          Cifra recursivamente nomes (padrão compacto c2_ de 19 chars + manifest.cdf)
   --decrypt          Decifra recursivamente de volta para os nomes originais
-  --files            (Fase 2) Também cifra/decifra o CONTEÚDO dos arquivos (CDF2) e gera manifest.cdf
+  --files            (Fase 2) Também cifra/decifra o CONTEÚDO dos arquivos (CDF2)
+  --stateless        Usa formato cdf1_ sem manifest.cdf (nomes maiores, atenção ao MAX_PATH)
   --dry-run          Apenas simula e exibe as alterações, sem modificar o disco
   --include-root     Também cifra/decifra o nome da própria pasta raiz informada
   --clean-junk       Remove desktop.ini, Thumbs.db e .DS_Store em vez de apenas ignorá-los
@@ -625,6 +753,7 @@ function main() {
   const cleanJunk = args.includes("--clean-junk");
   const allowLongPaths = args.includes("--allow-long-paths");
   const withFiles = args.includes("--files");
+  const format: NameFormat = args.includes("--stateless") ? "stateless" : "compact";
 
   let cliKey: string | undefined;
   let cliFileKey: string | undefined;
@@ -674,6 +803,7 @@ function main() {
       mode,
       nameKeys: keys,
       fileKeys,
+      format,
       includeRoot,
       cleanJunk,
       allowLongPaths,
@@ -681,7 +811,9 @@ function main() {
     });
 
     console.log(`\nPasta: ${namePlan.rootPath}`);
-    console.log(`Modo:  ${mode} + CONTEÚDO CDF2${dryRun ? " (DRY-RUN)" : ""}`);
+    console.log(
+      `Modo:  ${mode} (${format === "compact" ? "c2_ compacto" : "cdf1_ stateless"}) + CONTEÚDO CDF2${dryRun ? " (DRY-RUN)" : ""}`,
+    );
     console.log(`Nomes a renomear: ${namePlan.renames.length}`);
     console.log(
       `Arquivos de conteúdo a ${mode === "encrypt" ? "cifrar" : "decifrar"}: ${filesSummary.processedFiles} (já prontos/pulados: ${filesSummary.skippedFiles})`,
@@ -725,16 +857,36 @@ function main() {
     return;
   }
 
+  const resolvedRoot = path.resolve(folderArg);
+  const effectiveFileKeys = fileKeys.length > 0 ? fileKeys : keys;
+  const existingManifest = loadLocalManifestData(resolvedRoot, keys, effectiveFileKeys);
+
+  if (mode === "decrypt" && effectiveFileKeys.length > 0) {
+    const localFiles = collectLocalFiles(resolvedRoot, keys, existingManifest.names);
+    const hasCdf2Files = localFiles.some((f) =>
+      Boolean(inspectLocalCdf2File(toFsPath(f.fullPath), effectiveFileKeys)),
+    );
+    if (hasCdf2Files) {
+      throw new Error(
+        "Existem arquivos com conteúdo cifrado (CDF2) nesta pasta. Adicione --files para decifrar os nomes e o conteúdo juntos.",
+      );
+    }
+  }
+
   const plan = planCourseNameTransform(folderArg, {
     mode,
     keys,
+    format,
+    manifestNames: existingManifest.names,
     includeRoot,
     cleanJunk,
     allowLongPaths: allowLongPaths || dryRun,
   });
 
   console.log(`\nPasta: ${plan.rootPath}`);
-  console.log(`Modo:  ${mode}${dryRun ? " (DRY-RUN)" : ""}`);
+  console.log(
+    `Modo:  ${mode} (${format === "compact" ? "c2_ compacto" : "cdf1_ stateless"})${dryRun ? " (DRY-RUN)" : ""}`,
+  );
   console.log(`Itens a renomear: ${plan.renames.length}`);
   console.log(`Itens já no estado alvo (ignorados): ${plan.skippedAlreadyTarget}`);
   if (plan.junkToDelete.length > 0) {
@@ -775,7 +927,24 @@ function main() {
     return;
   }
 
-  applyCourseNameTransform(plan);
+  const finalRootPath = applyCourseNameTransform(plan);
+  if (mode === "encrypt" && format === "compact") {
+    const manifestPath = writeManifestToDisk(
+      finalRootPath,
+      "compact",
+      keys[0],
+      effectiveFileKeys[0],
+      plan.generatedNames,
+      existingManifest.entries,
+    );
+    console.log(`Manifesto cifrado gerado em: ${path.basename(manifestPath)}`);
+  } else if (mode === "decrypt") {
+    for (const oldManifest of existingManifest.paths) {
+      if (fs.existsSync(toFsPath(oldManifest))) {
+        fs.unlinkSync(toFsPath(oldManifest));
+      }
+    }
+  }
   console.log("\nOperação concluída com sucesso.");
 }
 

@@ -1,4 +1,9 @@
-import { decryptDriveName, isEncryptedDriveName } from "./nameCrypto";
+import {
+  decryptDriveName,
+  hashCompactDriveName,
+  isCompactDriveName,
+  isEncryptedDriveName,
+} from "./nameCrypto";
 
 export type DriveItem = {
   id: string;
@@ -89,6 +94,7 @@ export type BuildTreeOptions = {
   rootFolderId: string;
   strategy?: "auto" | "folders" | "files";
   manifest?: FilesManifest | null;
+  manifestNames?: Record<string, string> | null;
   manifestEntries?: Record<string, ManifestPathEntry> | null;
   decryptKeys?: string | Buffer | Array<string | Buffer>;
 };
@@ -256,14 +262,31 @@ export function detectKind(mimeType: string, rawName?: string): MaterialKind {
 }
 
 /**
- * Decodes encrypted `cdf1_` item names while leaving plain names untouched.
- * Throws if encrypted items are present without a valid decryption key.
+ * Decodes `c2_` (manifest-mapped compact names) and `cdf1_` (stateless encrypted names)
+ * while leaving plain names untouched.
  */
 export function decodeDriveItems(
   items: DriveItem[],
   decryptKeys?: string | Buffer | Array<string | Buffer>,
+  manifestNames?: Record<string, string> | null,
 ): DriveItem[] {
+  const keyList = Array.isArray(decryptKeys) ? decryptKeys : decryptKeys ? [decryptKeys] : [];
+  const compactManifestNames = new Set(keyList.map((k) => hashCompactDriveName("manifest.cdf", k)));
+
   return items.map((item) => {
+    if (isCompactDriveName(item.name)) {
+      if (compactManifestNames.has(item.name)) {
+        return { ...item, name: "manifest.cdf" };
+      }
+      const mapped = manifestNames?.[item.name];
+      if (!mapped) {
+        throw new Error(
+          `Item compacto "${item.name}" encontrado no Google Drive, mas manifest.cdf está ausente ou não contém esse item.`,
+        );
+      }
+      return { ...item, name: mapped };
+    }
+
     if (!isEncryptedDriveName(item.name)) {
       return item;
     }
@@ -293,10 +316,17 @@ export function decodeDriveItems(
  * Curso -> Módulos -> Aulas -> Materiais, sem nenhum efeito colateral.
  */
 export function buildTree(items: DriveItem[], options: BuildTreeOptions): ParsedTree {
-  const { rootFolderId, strategy = "auto", manifest, manifestEntries, decryptKeys } = options;
+  const {
+    rootFolderId,
+    strategy = "auto",
+    manifest,
+    manifestNames,
+    manifestEntries,
+    decryptKeys,
+  } = options;
 
-  // 0. Decifra nomes `cdf1_` antes de filtrar, ordenar ou classificar MIME/kind
-  const decodedItems = decodeDriveItems(items, decryptKeys);
+  // 0. Decifra nomes `c2_` e `cdf1_` antes de filtrar, ordenar ou classificar MIME/kind
+  const decodedItems = decodeDriveItems(items, decryptKeys, manifestNames);
 
   // 1. Resolve atalhos do Drive e filtra itens ignorados
   const normalizedItems: DriveItem[] = [];

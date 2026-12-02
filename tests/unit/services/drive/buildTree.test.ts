@@ -494,5 +494,18 @@ describe("buildTree pure function", () => {
         buildTree(items, { rootFolderId: "root", decryptKeys: [generateDriveCryptoKey()] }),
       ).toThrow(/DRIVE_NAME_KEY/);
     });
+
+    test("Throws clear error when compact c2_ items are present without manifestNames", () => {
+      const items: DriveItem[] = [
+        {
+          id: "mod-1",
+          name: "c2_abcdefghijklmnop",
+          mimeType: "application/vnd.google-apps.folder",
+          parents: ["root"],
+        },
+      ];
+
+      expect(() => buildTree(items, { rootFolderId: "root" })).toThrow(/manifest\.cdf/);
+    });
   });
 });

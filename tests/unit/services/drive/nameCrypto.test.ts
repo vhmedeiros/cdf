@@ -10,6 +10,8 @@ import {
   encryptDriveName,
   generateDriveCryptoKey,
   getConfiguredDriveNameKeys,
+  hashCompactDriveName,
+  isCompactDriveName,
   isEncryptedDriveName,
   parseCryptoKey,
 } from "@/services/drive/nameCrypto";
@@ -89,6 +91,19 @@ describe("Drive name encryption (nameCrypto)", () => {
     });
     expect(() => parseCryptoKey("short-key")).toThrow();
   });
+
+  test("generates fixed 19-char lowercase Base32 compact names regardless of input length", () => {
+    const hugeTitle =
+      "001. Direito Administrativo - Atos Administrativos - Extinção, Anulação, Revogação e Convalidação com Questões Comentadas.mp4";
+    const compact1 = hashCompactDriveName(hugeTitle, keyHex);
+    const compact2 = hashCompactDriveName("a.mp4", keyHex);
+
+    expect(isCompactDriveName(compact1)).toBe(true);
+    expect(compact1).toMatch(/^c2_[a-z2-7]{16}$/);
+    expect(compact1).toHaveLength(19);
+    expect(compact2).toHaveLength(19);
+    expect(compact1).toBe(hashCompactDriveName(hugeTitle, keyHex));
+  });
 });
 
 describe("Local CLI course folder transformer (crypt-course-names)", () => {
@@ -114,10 +129,11 @@ describe("Local CLI course folder transformer (crypt-course-names)", () => {
 
     const key = parseCryptoKey(generateDriveCryptoKey());
 
-    // 1. Encrypt contents (default keeps root folder name on disk)
+    // 1. Encrypt contents in stateless mode (default keeps root folder name on disk)
     const encPlan = planCourseNameTransform(courseDir, {
       mode: "encrypt",
       keys: [key],
+      format: "stateless",
       cleanJunk: true,
     });
 
@@ -135,6 +151,7 @@ describe("Local CLI course folder transformer (crypt-course-names)", () => {
     const secondEncPlan = planCourseNameTransform(courseDir, {
       mode: "encrypt",
       keys: [key],
+      format: "stateless",
     });
     expect(secondEncPlan.renames).toHaveLength(0);
     expect(secondEncPlan.skippedAlreadyTarget).toBe(4);
@@ -149,5 +166,51 @@ describe("Local CLI course folder transformer (crypt-course-names)", () => {
 
     expect(fs.readFileSync(path.join(lessonDir, "001. Vídeo.mp4"), "utf8")).toBe("video-bytes");
     expect(fs.readFileSync(path.join(lessonDir, "002. Material.pdf"), "utf8")).toBe("pdf-bytes");
+  });
+
+  test("compact c2_ mode keeps 6-level deep course with huge titles safely under Windows MAX_PATH", () => {
+    const courseDir = path.join(tempRoot, "Curso Profundo");
+    const seg1 = "001. Modulo Muito Longo Sobre Administracao Publica e Direito Constitucional";
+    const seg2 = "002. Submodulo Com Nome Extenso de Legislacao Aplicada ao Setor Publico";
+    const seg3 = "003. Aula Completa Com Demonstracao Pratica e Resolucao de Exercicios";
+    const seg4 = "004. Materiais Complementares de Revisao Para Provas de Concurso";
+    const seg5 = "005. Anexos Finais e Comentarios do Professor Sobre a Banca Examinadora";
+    const deepDir = path.join(courseDir, seg1, seg2, seg3, seg4, seg5);
+    fs.mkdirSync(deepDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(deepDir, "001. Videoaula Completa Em Alta Definicao Com Transcricao.mp4"),
+      "deep-video",
+    );
+
+    const key = parseCryptoKey(generateDriveCryptoKey());
+    const compactPlan = planCourseNameTransform(courseDir, {
+      mode: "encrypt",
+      keys: [key],
+      format: "compact",
+    });
+
+    expect(compactPlan.longPaths).toHaveLength(0);
+    expect(compactPlan.renames).toHaveLength(6);
+    for (const r of compactPlan.renames) {
+      expect(r.toName).toMatch(/^c2_[a-z2-7]{16}$/);
+    }
+    applyCourseNameTransform(compactPlan);
+
+    const decPlan = planCourseNameTransform(courseDir, {
+      mode: "decrypt",
+      keys: [key],
+      manifestNames: compactPlan.generatedNames,
+      allowLongPaths: true,
+    });
+    applyCourseNameTransform(decPlan);
+    const restoredFile = path.join(
+      deepDir,
+      "001. Videoaula Completa Em Alta Definicao Com Transcricao.mp4",
+    );
+    const readablePath =
+      process.platform === "win32" && restoredFile.length >= 255
+        ? `\\\\?\\${restoredFile}`
+        : restoredFile;
+    expect(fs.readFileSync(readablePath, "utf8")).toBe("deep-video");
   });
 });

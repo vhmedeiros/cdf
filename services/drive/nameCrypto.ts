@@ -1,10 +1,35 @@
 import crypto from "node:crypto";
 
 export const ENCRYPTED_NAME_PREFIX = "cdf1_";
+export const COMPACT_NAME_PREFIX = "c2_";
 
+const BASE32_ALPHABET = "abcdefghijklmnopqrstuvwxyz234567";
 const SIV_LENGTH = 8;
+const COMPACT_HASH_BYTES = 10; // 80 bits -> 16 lowercase base32 chars (+ "c2_" = 19 chars total)
 const KEY_LENGTH = 32;
 const BASE64URL_PATTERN = /^[A-Za-z0-9_-]+$/;
+
+function encodeBase32(buffer: Buffer): string {
+  let bits = 0;
+  let value = 0;
+  let output = "";
+
+  for (const byte of buffer) {
+    value = (value << 8) | byte;
+    bits += 8;
+
+    while (bits >= 5) {
+      output += BASE32_ALPHABET[(value >>> (bits - 5)) & 31];
+      bits -= 5;
+    }
+  }
+
+  if (bits > 0) {
+    output += BASE32_ALPHABET[(value << (5 - bits)) & 31];
+  }
+
+  return output;
+}
 
 export type DecryptNameResult = {
   name: string;
@@ -62,6 +87,33 @@ export function generateDriveCryptoKey(): string {
 
 export function isEncryptedDriveName(name: string): boolean {
   return name.startsWith(ENCRYPTED_NAME_PREFIX);
+}
+
+export function isCompactDriveName(name: string): boolean {
+  return name.startsWith(COMPACT_NAME_PREFIX);
+}
+
+export function isAnyProtectedDriveName(name: string): boolean {
+  return isEncryptedDriveName(name) || isCompactDriveName(name);
+}
+
+/**
+ * Generates a fixed-length 19-character lowercase Base32 identifier (`c2_<16 chars>`)
+ * from a plain file or folder name, preventing Windows MAX_PATH overflows on deep trees.
+ */
+export function hashCompactDriveName(plainName: string, keyInput: string | Buffer): string {
+  if (!plainName) {
+    throw new Error("O nome para hash compacto não pode ser vazio.");
+  }
+  const masterKey = parseCryptoKey(keyInput);
+  const compactKey = crypto.createHmac("sha256", masterKey).update("cdf2:compact-name").digest();
+  const digest = crypto
+    .createHmac("sha256", compactKey)
+    .update(plainName, "utf8")
+    .digest()
+    .subarray(0, COMPACT_HASH_BYTES);
+
+  return `${COMPACT_NAME_PREFIX}${encodeBase32(digest)}`;
 }
 
 function deriveSubkeys(masterKey: Buffer): { macKey: Buffer; encKey: Buffer } {
