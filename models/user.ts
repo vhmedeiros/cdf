@@ -18,6 +18,16 @@ export type User = {
 // Tipo interno que inclui o hash da senha — só usado dentro deste model
 type UserWithPassword = User & { password: string };
 
+// Features que identificam um administrador (mesma regra do hook useUser)
+export const ADMIN_INDICATOR_FEATURES = ["create:course", "create:invite", "read:course:all"];
+
+// Conjunto completo de permissões concedidas ao promover alguém a admin
+export const ADMIN_FEATURES = [...ADMIN_INDICATOR_FEATURES, "update:enrollment"];
+
+export function isAdminFeatures(features: string[] = []): boolean {
+  return ADMIN_INDICATOR_FEATURES.some((feature) => features.includes(feature));
+}
+
 // Usuário anônimo — representa quem NÃO está logado
 // features vazio = sem nenhuma permissão
 export const anonymousUser = {
@@ -141,6 +151,27 @@ async function deleteUser(id: string): Promise<boolean> {
   return (result.rowCount ?? 0) > 0;
 }
 
+async function setAdmin(id: string, isAdmin: boolean): Promise<User | null> {
+  const result = await database.query<User>(
+    isAdmin
+      ? `UPDATE users
+         SET features = ARRAY(SELECT DISTINCT f FROM unnest(features || $1::text[]) AS f),
+             updated_at = now()
+         WHERE id = $2
+         RETURNING id, email, display_name, avatar_url, features, preferences, created_at, updated_at`
+      : `UPDATE users
+         SET features = ARRAY(
+               SELECT f FROM unnest(features) AS f
+               WHERE NOT (f = ANY($1::text[]))
+             ),
+             updated_at = now()
+         WHERE id = $2
+         RETURNING id, email, display_name, avatar_url, features, preferences, created_at, updated_at`,
+    [ADMIN_FEATURES, id],
+  );
+  return result.rows[0] ?? null;
+}
+
 const User = {
   create,
   findByEmail,
@@ -149,5 +180,6 @@ const User = {
   updatePassword,
   authenticate,
   deleteUser,
+  setAdmin,
 };
 export default User;

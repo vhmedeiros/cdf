@@ -16,8 +16,21 @@ import {
   X,
   KeyRound,
   Loader2,
+  ChevronDown,
+  ShieldCheck,
+  ShieldOff,
 } from "lucide-react";
 import UserMenu from "@/components/ui/UserMenu";
+
+const ADMIN_FEATURES = ["create:course", "create:invite", "read:course:all", "update:enrollment"];
+
+function isStudentAdmin(features: string[] = []): boolean {
+  return (
+    features.includes("create:course") ||
+    features.includes("create:invite") ||
+    features.includes("read:course:all")
+  );
+}
 
 interface CourseItem {
   id: string;
@@ -40,6 +53,7 @@ interface RegisteredStudent {
   email: string;
   display_name: string;
   created_at: string;
+  features: string[];
   enrolled_courses: Array<{ id: string; title: string; slug: string }>;
 }
 
@@ -70,6 +84,13 @@ export default function AdminInvitesPage() {
     url: string;
   } | null>(null);
   const [copiedReset, setCopiedReset] = useState(false);
+  const [invitesExpanded, setInvitesExpanded] = useState(false);
+  const [expandedCourses, setExpandedCourses] = useState<Record<string, boolean>>({});
+  const [togglingAdminForId, setTogglingAdminForId] = useState<string | null>(null);
+
+  function toggleCoursesFor(studentId: string) {
+    setExpandedCourses((prev) => ({ ...prev, [studentId]: !prev[studentId] }));
+  }
 
   async function copyTextSafely(text: string): Promise<boolean> {
     if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
@@ -277,6 +298,48 @@ export default function AdminInvitesPage() {
     }
   }
 
+  async function handleToggleAdmin(student: RegisteredStudent) {
+    const currentlyAdmin = isStudentAdmin(student.features);
+    const label = student.display_name || student.email;
+
+    if (currentlyAdmin) {
+      const confirmed = window.confirm(
+        `Remover o acesso de administrador de "${label}"?\n\nA pessoa continuará com acesso de aluno, mas perderá os poderes administrativos.`,
+      );
+      if (!confirmed) return;
+    }
+
+    const currentFeatures = student.features ?? [];
+    const nextFeatures = currentlyAdmin
+      ? currentFeatures.filter((feature) => !ADMIN_FEATURES.includes(feature))
+      : Array.from(new Set([...currentFeatures, ...ADMIN_FEATURES]));
+
+    setTogglingAdminForId(student.id);
+    const optimisticStudents = registeredStudents?.map((s) =>
+      s.id === student.id ? { ...s, features: nextFeatures } : s,
+    );
+    if (optimisticStudents) {
+      mutateRegisteredStudents(optimisticStudents, false);
+    }
+
+    try {
+      const res = await fetch(`/api/v1/admin/users/${student.id}/admin`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ is_admin: !currentlyAdmin }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(data.message || "Erro ao alterar permissão de administrador.");
+      }
+    } catch (err: any) {
+      alert(err.message || "Falha ao alterar permissão de administrador.");
+    } finally {
+      setTogglingAdminForId(null);
+      mutateRegisteredStudents();
+    }
+  }
+
   return (
     <>
       <Head>
@@ -435,110 +498,123 @@ export default function AdminInvitesPage() {
 
           {/* Seção: Histórico de Convites Gerados */}
           <div className="bg-[#131315] border border-[#2a2a2e] rounded-2xl p-6 sm:p-8 shadow-xl space-y-6">
-            <div className="flex items-center justify-between pb-4 border-b border-[#2a2a2e]">
+            <button
+              type="button"
+              onClick={() => setInvitesExpanded((prev) => !prev)}
+              aria-expanded={invitesExpanded}
+              className="w-full flex items-center justify-between pb-4 border-b border-[#2a2a2e] gap-3 text-left"
+            >
               <div>
                 <h2 className="text-lg font-serif font-bold text-[#ece9e2]">Convites Enviados</h2>
                 <p className="text-xs text-[#9a978f] mt-0.5">
                   Lista de todos os links de convite gerados e seus status
                 </p>
               </div>
-              <span className="text-xs font-mono text-[#d4af37] bg-[#1b1b1e] px-2.5 py-1 rounded-lg border border-[#2a2a2e]">
-                {invitesList?.length ?? 0} {invitesList?.length === 1 ? "convite" : "convites"}
-              </span>
-            </div>
-
-            {!invitesList ? (
-              <div className="py-8 text-center text-xs text-[#9a978f]">
-                Carregando lista de convites...
+              <div className="flex items-center gap-2 shrink-0">
+                <span className="text-xs font-mono text-[#d4af37] bg-[#1b1b1e] px-2.5 py-1 rounded-lg border border-[#2a2a2e]">
+                  {invitesList?.length ?? 0} {invitesList?.length === 1 ? "convite" : "convites"}
+                </span>
+                <ChevronDown
+                  className={`w-4 h-4 text-[#9a978f] transition-transform duration-200 ${
+                    invitesExpanded ? "rotate-180" : ""
+                  }`}
+                />
               </div>
-            ) : invitesList.length === 0 ? (
-              <div className="py-8 text-center text-xs text-[#9a978f]">
-                Nenhum convite gerado ainda. Crie seu primeiro acima!
-              </div>
-            ) : (
-              <div className="space-y-3">
-                {invitesList.map((inv) => {
-                  const isUsed = !!inv.used_at;
-                  const isExpired = !isUsed && new Date(inv.expires_at) < new Date();
-                  const isPending = !isUsed && !isExpired;
+            </button>
 
-                  return (
-                    <div
-                      key={inv.id}
-                      className="p-3.5 sm:p-4 rounded-xl bg-[#1b1b1e] border border-[#2a2a2e] flex flex-col sm:flex-row sm:items-center justify-between gap-3"
-                    >
-                      <div className="min-w-0">
-                        <div className="flex items-center gap-2">
-                          <span className="font-semibold text-xs text-[#ece9e2] truncate font-mono">
-                            {inv.email}
-                          </span>
-                          {isUsed && (
-                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-semibold bg-[#6fbf73]/15 text-[#6fbf73] border border-[#6fbf73]/30">
-                              <CheckCircle2 className="w-3 h-3" />
-                              Aceito
+            {invitesExpanded &&
+              (!invitesList ? (
+                <div className="py-8 text-center text-xs text-[#9a978f]">
+                  Carregando lista de convites...
+                </div>
+              ) : invitesList.length === 0 ? (
+                <div className="py-8 text-center text-xs text-[#9a978f]">
+                  Nenhum convite gerado ainda. Crie seu primeiro acima!
+                </div>
+              ) : (
+                <div className="space-y-3">
+                  {invitesList.map((inv) => {
+                    const isUsed = !!inv.used_at;
+                    const isExpired = !isUsed && new Date(inv.expires_at) < new Date();
+                    const isPending = !isUsed && !isExpired;
+
+                    return (
+                      <div
+                        key={inv.id}
+                        className="p-3.5 sm:p-4 rounded-xl bg-[#1b1b1e] border border-[#2a2a2e] flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+                      >
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-2">
+                            <span className="font-semibold text-xs text-[#ece9e2] truncate font-mono">
+                              {inv.email}
                             </span>
-                          )}
-                          {isExpired && (
-                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-semibold bg-[#e5484d]/15 text-[#e5484d] border border-[#e5484d]/30">
-                              <XCircle className="w-3 h-3" />
-                              Expirado
+                            {isUsed && (
+                              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-semibold bg-[#6fbf73]/15 text-[#6fbf73] border border-[#6fbf73]/30">
+                                <CheckCircle2 className="w-3 h-3" />
+                                Aceito
+                              </span>
+                            )}
+                            {isExpired && (
+                              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-semibold bg-[#e5484d]/15 text-[#e5484d] border border-[#e5484d]/30">
+                                <XCircle className="w-3 h-3" />
+                                Expirado
+                              </span>
+                            )}
+                            {isPending && (
+                              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-semibold bg-[#d4af37]/15 text-[#d4af37] border border-[#d4af37]/30">
+                                <Clock className="w-3 h-3" />
+                                Pendente
+                              </span>
+                            )}
+                          </div>
+
+                          <p className="text-[11px] text-[#9a978f] mt-1 flex items-center gap-2">
+                            <span>
+                              Criado em: {new Date(inv.created_at).toLocaleDateString("pt-BR")}
                             </span>
-                          )}
-                          {isPending && (
-                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-semibold bg-[#d4af37]/15 text-[#d4af37] border border-[#d4af37]/30">
-                              <Clock className="w-3 h-3" />
-                              Pendente
+                            <span>&bull;</span>
+                            <span>
+                              {isUsed
+                                ? `Aceito em: ${new Date(inv.used_at!).toLocaleDateString("pt-BR")}`
+                                : `Expira em: ${new Date(inv.expires_at).toLocaleDateString("pt-BR")}`}
                             </span>
-                          )}
+                          </p>
                         </div>
 
-                        <p className="text-[11px] text-[#9a978f] mt-1 flex items-center gap-2">
-                          <span>
-                            Criado em: {new Date(inv.created_at).toLocaleDateString("pt-BR")}
-                          </span>
-                          <span>&bull;</span>
-                          <span>
-                            {isUsed
-                              ? `Aceito em: ${new Date(inv.used_at!).toLocaleDateString("pt-BR")}`
-                              : `Expira em: ${new Date(inv.expires_at).toLocaleDateString("pt-BR")}`}
-                          </span>
-                        </p>
-                      </div>
+                        <div className="flex items-center gap-2 self-end sm:self-auto">
+                          {isPending && (
+                            <button
+                              onClick={() => handleCopyToken(inv.token)}
+                              className="px-3 py-1.5 rounded-lg text-xs font-semibold bg-[#131315] border border-[#2a2a2e] text-[#ece9e2] hover:border-[#d4af37] transition flex items-center gap-1.5"
+                              title="Copiar link deste convite"
+                            >
+                              {copiedToken === inv.token ? (
+                                <>
+                                  <Check className="w-3 h-3 text-[#6fbf73]" />
+                                  <span className="text-[#6fbf73]">Copiado!</span>
+                                </>
+                              ) : (
+                                <>
+                                  <Copy className="w-3 h-3 text-[#9a978f]" />
+                                  <span>Copiar Link</span>
+                                </>
+                              )}
+                            </button>
+                          )}
 
-                      <div className="flex items-center gap-2 self-end sm:self-auto">
-                        {isPending && (
                           <button
-                            onClick={() => handleCopyToken(inv.token)}
-                            className="px-3 py-1.5 rounded-lg text-xs font-semibold bg-[#131315] border border-[#2a2a2e] text-[#ece9e2] hover:border-[#d4af37] transition flex items-center gap-1.5"
-                            title="Copiar link deste convite"
+                            onClick={() => handleDeleteInvite(inv.id)}
+                            className="p-1.5 rounded-lg bg-[#e5484d]/10 border border-[#e5484d]/30 text-[#e5484d] hover:bg-[#e5484d] hover:text-white transition text-xs font-semibold"
+                            title="Revogar e excluir convite"
                           >
-                            {copiedToken === inv.token ? (
-                              <>
-                                <Check className="w-3 h-3 text-[#6fbf73]" />
-                                <span className="text-[#6fbf73]">Copiado!</span>
-                              </>
-                            ) : (
-                              <>
-                                <Copy className="w-3 h-3 text-[#9a978f]" />
-                                <span>Copiar Link</span>
-                              </>
-                            )}
+                            <Trash2 className="w-3.5 h-3.5" />
                           </button>
-                        )}
-
-                        <button
-                          onClick={() => handleDeleteInvite(inv.id)}
-                          className="p-1.5 rounded-lg bg-[#e5484d]/10 border border-[#e5484d]/30 text-[#e5484d] hover:bg-[#e5484d] hover:text-white transition text-xs font-semibold"
-                          title="Revogar e excluir convite"
-                        >
-                          <Trash2 className="w-3.5 h-3.5" />
-                        </button>
+                        </div>
                       </div>
-                    </div>
-                  );
-                })}
-              </div>
-            )}
+                    );
+                  })}
+                </div>
+              ))}
           </div>
 
           {/* Lista de Alunos e Cursos Ativos */}
@@ -641,36 +717,141 @@ export default function AdminInvitesPage() {
               <div className="space-y-3">
                 {registeredStudents.map((student) => {
                   const isCurrentAdmin = student.id === user?.id;
+                  const studentIsAdmin = isStudentAdmin(student.features);
+                  const releasedCount = student.enrolled_courses?.length ?? 0;
+                  const totalCourses = allCourses?.length ?? releasedCount;
+                  const blockedCount = Math.max(totalCourses - releasedCount, 0);
+                  const coursesExpanded = !!expandedCourses[student.id];
 
                   return (
                     <div
                       key={student.id}
-                      className="p-4 rounded-xl bg-[#1b1b1e] border border-[#2a2a2e] flex flex-col sm:flex-row sm:items-center justify-between gap-4"
+                      className="p-4 rounded-xl bg-[#1b1b1e] border border-[#2a2a2e] flex flex-col gap-3"
                     >
-                      <div className="flex items-center gap-3 min-w-0">
-                        <div className="w-9 h-9 rounded-full bg-[#131315] border border-[#2a2a2e] flex items-center justify-center font-bold text-xs text-[#d4af37] shrink-0">
-                          {(student.display_name || student.email)[0].toUpperCase()}
-                        </div>
-                        <div className="min-w-0">
-                          <div className="flex items-center gap-2">
-                            <p className="font-semibold text-xs text-[#ece9e2] truncate">
-                              {student.display_name || "Sem nome"}
-                            </p>
-                            {isCurrentAdmin && (
-                              <span className="px-1.5 py-0.5 rounded bg-[#d4af37]/15 border border-[#d4af37]/30 text-[9px] font-semibold text-[#d4af37]">
-                                Você (Admin)
-                              </span>
-                            )}
+                      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                        <div className="flex items-center gap-3 min-w-0">
+                          <div className="w-9 h-9 rounded-full bg-[#131315] border border-[#2a2a2e] flex items-center justify-center font-bold text-xs text-[#d4af37] shrink-0">
+                            {(student.display_name || student.email)[0].toUpperCase()}
                           </div>
-                          <p className="text-[11px] text-[#9a978f] font-mono truncate">
-                            {student.email}
-                          </p>
+                          <div className="min-w-0">
+                            <div className="flex items-center gap-2 flex-wrap">
+                              <p className="font-semibold text-xs text-[#ece9e2] truncate">
+                                {student.display_name || "Sem nome"}
+                              </p>
+                              {isCurrentAdmin && (
+                                <span className="px-1.5 py-0.5 rounded bg-[#d4af37]/15 border border-[#d4af37]/30 text-[9px] font-semibold text-[#d4af37]">
+                                  Você (Admin)
+                                </span>
+                              )}
+                              {!isCurrentAdmin && studentIsAdmin && (
+                                <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-[#6fbf73]/15 border border-[#6fbf73]/30 text-[9px] font-semibold text-[#6fbf73]">
+                                  <ShieldCheck className="w-2.5 h-2.5" />
+                                  Admin
+                                </span>
+                              )}
+                            </div>
+                            <p className="text-[11px] text-[#9a978f] font-mono truncate">
+                              {student.email}
+                            </p>
+                          </div>
+                        </div>
+
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span
+                            className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] font-semibold bg-[#6fbf73]/10 border border-[#6fbf73]/30 text-[#6fbf73]"
+                            title="Cursos com acesso liberado"
+                          >
+                            <CheckCircle2 className="w-3 h-3" />
+                            {releasedCount} liberado{releasedCount === 1 ? "" : "s"}
+                          </span>
+                          <span
+                            className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] font-semibold bg-[#e5484d]/10 border border-[#e5484d]/30 text-[#e5484d]"
+                            title="Cursos com acesso bloqueado"
+                          >
+                            <XCircle className="w-3 h-3" />
+                            {blockedCount} bloqueado{blockedCount === 1 ? "" : "s"}
+                          </span>
+
+                          <button
+                            type="button"
+                            disabled={generatingResetForId === student.id}
+                            onClick={() => handleGeneratePasswordReset(student)}
+                            className="min-h-[40px] sm:min-h-0 px-2.5 py-1.5 rounded-lg bg-[#d4af37]/10 border border-[#d4af37]/30 text-[#d4af37] hover:bg-[#d4af37] hover:text-black transition text-xs font-semibold flex items-center gap-1.5 disabled:opacity-50"
+                            title="Gerar link de redefinição de senha"
+                          >
+                            {generatingResetForId === student.id ? (
+                              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                            ) : (
+                              <KeyRound className="w-3.5 h-3.5" />
+                            )}
+                            <span>Resetar senha</span>
+                          </button>
+
+                          <button
+                            type="button"
+                            disabled={isCurrentAdmin || togglingAdminForId === student.id}
+                            onClick={() => handleToggleAdmin(student)}
+                            className={`min-h-[40px] sm:min-h-0 px-2.5 py-1.5 rounded-lg border transition text-xs font-semibold flex items-center gap-1.5 disabled:opacity-40 disabled:cursor-not-allowed ${
+                              studentIsAdmin
+                                ? "bg-[#6fbf73]/10 border-[#6fbf73]/30 text-[#6fbf73] hover:bg-[#6fbf73] hover:text-black"
+                                : "bg-[#1b1b1e] border-[#2a2a2e] text-[#ece9e2] hover:border-[#6fbf73] hover:text-[#6fbf73]"
+                            }`}
+                            title={
+                              isCurrentAdmin
+                                ? "Você não pode alterar seu próprio acesso de administrador."
+                                : studentIsAdmin
+                                  ? "Remover acesso de administrador"
+                                  : "Conceder acesso de administrador"
+                            }
+                          >
+                            {togglingAdminForId === student.id ? (
+                              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                            ) : studentIsAdmin ? (
+                              <ShieldOff className="w-3.5 h-3.5" />
+                            ) : (
+                              <ShieldCheck className="w-3.5 h-3.5" />
+                            )}
+                            <span>{studentIsAdmin ? "Remover admin" : "Tornar admin"}</span>
+                          </button>
+
+                          {!isCurrentAdmin && (
+                            <button
+                              type="button"
+                              onClick={() => handleDeleteStudent(student)}
+                              className="min-h-[40px] min-w-[40px] sm:min-h-0 sm:min-w-0 p-1.5 rounded-lg bg-[#e5484d]/10 border border-[#e5484d]/30 text-[#e5484d] hover:bg-[#e5484d] hover:text-white transition text-xs font-semibold flex items-center justify-center"
+                              title="Excluir aluno da plataforma"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          )}
                         </div>
                       </div>
 
-                      {/* Cursos Matriculados e Ações */}
-                      <div className="flex flex-wrap items-center gap-3">
-                        <div className="flex flex-wrap items-center gap-1.5 max-w-xl">
+                      <button
+                        type="button"
+                        onClick={() => toggleCoursesFor(student.id)}
+                        aria-expanded={coursesExpanded}
+                        className="w-full flex items-center justify-between gap-2 px-3 py-2 rounded-lg bg-[#131315] border border-[#2a2a2e] text-xs text-[#9a978f] hover:border-[#d4af37] hover:text-[#ece9e2] transition"
+                      >
+                        <span className="flex items-center gap-2 min-w-0">
+                          <BookOpen className="w-3.5 h-3.5 text-[#d4af37] shrink-0" />
+                          <span className="font-semibold text-[#ece9e2]">Cursos</span>
+                          <span className="text-[11px]">
+                            {releasedCount}/{totalCourses} liberado{releasedCount === 1 ? "" : "s"}
+                          </span>
+                          <span className="hidden sm:inline text-[#9a978f]/70">
+                            Clique para {coursesExpanded ? "ocultar" : "gerenciar"} acessos
+                          </span>
+                        </span>
+                        <ChevronDown
+                          className={`w-3.5 h-3.5 shrink-0 transition-transform duration-200 ${
+                            coursesExpanded ? "rotate-180" : ""
+                          }`}
+                        />
+                      </button>
+
+                      {coursesExpanded && (
+                        <div className="flex flex-wrap items-center gap-1.5 pl-1">
                           {allCourses && allCourses.length > 0 ? (
                             allCourses.map((course) => {
                               const isEnrolled = student.enrolled_courses?.some(
@@ -718,35 +899,7 @@ export default function AdminInvitesPage() {
                             </span>
                           )}
                         </div>
-
-                        <div className="flex items-center gap-2 shrink-0">
-                          <button
-                            type="button"
-                            disabled={generatingResetForId === student.id}
-                            onClick={() => handleGeneratePasswordReset(student)}
-                            className="min-h-[40px] sm:min-h-0 px-2.5 py-1.5 rounded-lg bg-[#d4af37]/10 border border-[#d4af37]/30 text-[#d4af37] hover:bg-[#d4af37] hover:text-black transition text-xs font-semibold flex items-center gap-1.5 disabled:opacity-50"
-                            title="Gerar link de redefinição de senha"
-                          >
-                            {generatingResetForId === student.id ? (
-                              <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                            ) : (
-                              <KeyRound className="w-3.5 h-3.5" />
-                            )}
-                            <span>Resetar senha</span>
-                          </button>
-
-                          {!isCurrentAdmin && (
-                            <button
-                              type="button"
-                              onClick={() => handleDeleteStudent(student)}
-                              className="min-h-[40px] min-w-[40px] sm:min-h-0 sm:min-w-0 p-1.5 rounded-lg bg-[#e5484d]/10 border border-[#e5484d]/30 text-[#e5484d] hover:bg-[#e5484d] hover:text-white transition text-xs font-semibold flex items-center justify-center"
-                              title="Excluir aluno da plataforma"
-                            >
-                              <Trash2 className="w-3.5 h-3.5" />
-                            </button>
-                          )}
-                        </div>
-                      </div>
+                      )}
                     </div>
                   );
                 })}
